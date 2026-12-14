@@ -249,6 +249,39 @@ class TestProductionAppAndConcurrency(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ, {"RENDER_EXTERNAL_URL": "https://demo.onrender.com/"}, clear=True):
             self.assertEqual(music_bot._resolve_player_base_url(10000), "https://demo.onrender.com")
 
+    async def test_webhook_app_startup_and_health(self) -> None:
+        from aiogram import Bot, Dispatcher
+        from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_application
+
+        webhook_app = create_player_app(
+            db=self.db,
+            music=self.music,
+            controller=self.controller,
+            bot_token=TEST_BOT_TOKEN,
+            owner_ids={9999},
+            rate_limiter=self.limiter,
+        )
+        fake_bot = MagicMock(spec=Bot)
+        fake_bot.set_my_commands = AsyncMock()
+        fake_bot.set_chat_menu_button = AsyncMock()
+        fake_bot.session = MagicMock()
+        fake_bot.session.close = AsyncMock()
+
+        dp = Dispatcher()
+
+        async def _on_startup(bot: Bot) -> None:
+            await music_bot._configure_bot_ui(bot)
+
+        dp.startup.register(_on_startup)
+        SimpleRequestHandler(dispatcher=dp, bot=fake_bot, secret_token="sec").register(webhook_app, path="/webhook")
+        setup_application(webhook_app, dp, bot=fake_bot)
+
+        async with TestClient(TestServer(webhook_app)) as cli:
+            health = await cli.get("/health")
+            self.assertEqual(health.status, 200)
+            self.assertEqual((await health.json())["status"], "ok")
+        fake_bot.set_my_commands.assert_awaited()
+
 
 if __name__ == "__main__":
     unittest.main()

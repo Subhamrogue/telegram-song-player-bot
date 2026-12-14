@@ -593,10 +593,8 @@ async def main() -> None:
     if use_webhook:
         secret = _derive_webhook_secret(BOT_TOKEN)
 
-        async def _on_startup(_bot: Bot) -> None:
-            await _configure_bot_ui(_bot)
-            await _bot.set_webhook(f"{PLAYER_BASE_URL}/webhook", secret_token=secret, drop_pending_updates=False)
-            logger.info("Webhook registered at %s/webhook", PLAYER_BASE_URL)
+        async def _on_startup(bot: Bot) -> None:
+            await _configure_bot_ui(bot)
 
         dp.startup.register(_on_startup)
         SimpleRequestHandler(dispatcher=dp, bot=bot, secret_token=secret).register(app, path="/webhook")
@@ -604,7 +602,8 @@ async def main() -> None:
         runner = web.AppRunner(app)
         await runner.setup()
         await web.TCPSite(runner, PLAYER_HOST, PLAYER_PORT).start()
-        logger.info("Webhook server listening on %s:%s", PLAYER_HOST, PLAYER_PORT)
+        await bot.set_webhook(f"{PLAYER_BASE_URL}/webhook", secret_token=secret, drop_pending_updates=False)
+        logger.info("Webhook server listening on %s:%s -> %s/webhook", PLAYER_HOST, PLAYER_PORT, PLAYER_BASE_URL)
         try:
             await asyncio.Event().wait()
         finally:
