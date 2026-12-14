@@ -450,7 +450,11 @@
         tg.ready();
         tg.expand();
       }
-      const initData = (tg && tg.initData) ? tg.initData : new URLSearchParams(location.search).get("initData") || "";
+      const urlInit = new URLSearchParams(location.search).get("initData") || "";
+      const initData = (tg && tg.initData) || urlInit || sessionStorage.getItem("pw_init_data") || "";
+      if (initData) {
+        try { sessionStorage.setItem("pw_init_data", initData); } catch (_) {}
+      }
       const FALLBACK_ART = "data:image/svg+xml;utf8," + encodeURIComponent(
         "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 400'>" +
         "<defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'>" +

@@ -122,10 +122,22 @@ def _resolve_cookies_path() -> str | None:
     return None
 
 
+class _QuietYdlLogger:
+    def debug(self, msg: str) -> None:
+        pass
+
+    def warning(self, msg: str) -> None:
+        pass
+
+    def error(self, msg: str) -> None:
+        pass
+
+
 def _base_ydl_opts() -> dict[str, Any]:
     opts: dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
+        "logger": _QuietYdlLogger(),
         "socket_timeout": 15,
     }
     cookie_path = _resolve_cookies_path()

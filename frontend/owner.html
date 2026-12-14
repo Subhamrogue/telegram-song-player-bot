@@ -58,8 +58,12 @@
   </div>
   <script>
     const tg = window.Telegram && window.Telegram.WebApp;
-    if (tg) tg.ready();
-    const initData = (tg && tg.initData) ? tg.initData : new URLSearchParams(location.search).get("initData") || "";
+    if (tg) { tg.ready(); tg.expand(); }
+    const urlInit = new URLSearchParams(location.search).get("initData") || "";
+    const initData = (tg && tg.initData) || urlInit || sessionStorage.getItem("pw_init_data") || "";
+    if (initData) {
+      try { sessionStorage.setItem("pw_init_data", initData); } catch (_) {}
+    }
     let currentMaint = false;
 
     async function api(path, opts = {}) {
@@ -118,7 +122,9 @@
         eEl.innerHTML = (d.recent_errors || []).map(e => `<div class="row"><span>${e.detail.replace(/</g,"&lt;")}</span></div>`).join("") || "No errors logged.";
       } catch (e) {
         const err = document.getElementById("err");
-        err.textContent = e.message;
+        err.textContent = initData
+          ? e.message
+          : "Open Owner Dashboard via /owner inside @Dudamusicbot on Telegram so your Telegram session can be verified.";
         err.hidden = false;
       }
     }
@@ -132,7 +138,6 @@
       load();
     };
     document.getElementById("ann-save").onclick = async () => {
-      await api("/api/me/state").catch(() => {});
       await api("/api/owner/settings", { method: "POST", body: { announcement: document.getElementById("ann-input").value } });
       load();
     };
