@@ -1,11 +1,19 @@
 # Telegram Song Playing Bot
 
-A Python Telegram music bot built with `aiogram`, `aiohttp`, and `yt-dlp`. It plays tracks inside a **Telegram Mini App** audio player (over HTTPS) **without flooding the chat**, and sends the playable audio file on demand whenever the user taps **Send Audio File** or runs `/send`.
+[![Tests](https://github.com/berelaxwithmrrelax-cell/telegram-song-player-bot/actions/workflows/ci.yml/badge.svg)](https://github.com/berelaxwithmrrelax-cell/telegram-song-player-bot/actions/workflows/ci.yml)
+[![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/downloads/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
+
+A Python Telegram music bot built with `aiogram`, `aiohttp`, and `yt-dlp`. It plays tracks inside the **PulseWave Telegram Mini App** audio player (over HTTPS) **without flooding the chat**, and sends the playable audio file on demand whenever the user taps **Send Audio File** or runs `/send`.
+
+<p align="center">
+  <img src="docs/pulsewave-preview.png" alt="PulseWave Telegram Mini App Player" width="320" />
+</p>
 
 ## Features
 - `/play <song name or URL>` (or just type a song name directly in chat) — Loads the song into the live player and sends an interactive Player Card
 - `/search <song name>` — Pick from top 5 search results using inline buttons
-- **Telegram Mini App / Web Audio Player** (`/player/<chat_id>`) — Streams audio with seekbar, auto-advance, queue view, and an in-app **Send Audio to Chat** button
+- **PulseWave Telegram Mini App / Web Audio Player** (`/player/<chat_id>`) — Streams audio with seekbar, loop toggle, auto-advance, queue jump, and an in-app **Send Audio to Chat** button
 - **On-Demand Audio Delivery** (`/send` or **Send Audio File** button) — Sends the audio file in Telegram chat only when requested
 - `/queue`, `/skip`, `/clear` — Per-chat playlist management
 - **Cloud-Ready** — Auto-detects `PORT`, `RENDER_EXTERNAL_URL`, and `RAILWAY_PUBLIC_DOMAIN`, exposes `GET /health`, and includes a `Dockerfile` with `ffmpeg`
