@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PulseWave — Owner Dashboard</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    body { margin: 0; font-family: system-ui, sans-serif; background: #0b1120; color: #e6ecff; padding: 16px; display: flex; justify-content: center; }
+    .wrap { width: 100%; max-width: 720px; }
+    .top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-bottom: 14px; }
+    .stat { background: #131b2e; border: 1px solid rgba(148,163,184,0.2); border-radius: 12px; padding: 12px; }
+    .stat span { display: block; font-size: 12px; color: #9aa7c7; }
+    .stat strong { font-size: 22px; color: #38bdf8; }
+    .card { background: #131b2e; border: 1px solid rgba(148,163,184,0.2); border-radius: 12px; padding: 14px; margin-bottom: 12px; }
+    h2 { font-size: 15px; margin: 0 0 10px; }
+    .row { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid rgba(148,163,184,0.12); font-size: 13px; }
+    .row:last-child { border-bottom: 0; }
+    input { background: #1c2640; color: #e6ecff; border: 1px solid rgba(148,163,184,0.25); border-radius: 8px; padding: 7px 10px; }
+    button, a.btn { background: #38bdf8; color: #08101e; border: 0; border-radius: 8px; padding: 7px 12px; font-weight: 700; cursor: pointer; text-decoration: none; font-size: 12px; }
+    button.danger { background: #fb7185; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="top">
+      <h1 style="margin:0;font-size:20px">Owner Dashboard</h1>
+      <a href="/app" class="btn">Back to Player</a>
+    </div>
+    <div id="err" class="card" hidden style="color:#fb7185"></div>
+    <div id="kpis" class="grid"></div>
+    <div class="card">
+      <h2>Platform Controls</h2>
+      <div class="row">
+        <span>Maintenance Mode</span>
+        <button id="maint-btn">Toggle</button>
+      </div>
+      <div class="row">
+        <span>Global Rate Limit (req/min)</span>
+        <div>
+          <input id="rpm-input" type="number" min="5" max="300" style="width:76px" />
+          <button id="rpm-save">Save</button>
+        </div>
+      </div>
+      <div class="row">
+        <span>Announcement Banner</span>
+        <div style="display:flex;gap:6px;flex:1;max-width:360px">
+          <input id="ann-input" type="text" placeholder="Leave blank to clear" style="flex:1" />
+          <button id="ann-save">Save</button>
+        </div>
+      </div>
+    </div>
+    <div class="card"><h2>Popular Searches</h2><div id="searches"></div></div>
+    <div class="card"><h2>Recent Users</h2><div id="users"></div></div>
+    <div class="card"><h2>Recent Sanitized Errors</h2><div id="errors"></div></div>
+  </div>
+  <script>
+    const tg = window.Telegram && window.Telegram.WebApp;
+    if (tg) tg.ready();
+    const initData = (tg && tg.initData) ? tg.initData : new URLSearchParams(location.search).get("initData") || "";
+    let currentMaint = false;
+
+    async function api(path, opts = {}) {
+      const headers = Object.assign({}, opts.headers || {}, { "X-Telegram-Init-Data": initData });
+      if (opts.body && typeof opts.body === "object") {
+        headers["Content-Type"] = "application/json";
+        opts.body = JSON.stringify(opts.body);
+      }
+      const res = await fetch(path, Object.assign({}, opts, { headers }));
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+      return data;
+    }
+
+    async function load() {
+      try {
+        const d = await api("/api/owner/dashboard");
+        currentMaint = d.maintenance_mode;
+        document.getElementById("maint-btn").textContent = currentMaint ? "ON (Click to Disable)" : "OFF (Click to Enable)";
+        document.getElementById("rpm-input").value = d.default_rpm;
+        document.getElementById("ann-input").value = d.announcement || "";
+
+        const kpis = [
+          ["Total Users", d.total_users],
+          ["Daily Active (24h)", d.daily_active_users],
+          ["Songs Played", d.total_songs_played],
+          ["Playback Errors", d.playback_errors],
+          ["Rate-Limit Blocks", d.rate_limit_blocked],
+          ["Cache Size", d.cache.size_mb + " MB"],
+        ];
+        document.getElementById("kpis").innerHTML = kpis.map(([k, v]) => `<div class="stat"><span>${k}</span><strong>${v}</strong></div>`).join("");
+
+        const sEl = document.getElementById("searches");
+        sEl.innerHTML = (d.popular_searches || []).map(s => `<div class="row"><span>${s.query.replace(/</g,"&lt;")}</span><strong>${s.count}</strong></div>`).join("") || "No searches yet.";
+
+        const uEl = document.getElementById("users");
+        uEl.innerHTML = "";
+        (d.recent_users || []).forEach(u => {
+          const r = document.createElement("div");
+          r.className = "row";
+          const label = document.createElement("span");
+          label.textContent = `${u.first_name || "User"} (@${u.username || "none"}) • ${u.user_id}`;
+          const btn = document.createElement("button");
+          btn.className = u.is_banned ? "" : "danger";
+          btn.textContent = u.is_banned ? "Unban" : "Ban";
+          btn.onclick = async () => {
+            await api("/api/owner/ban", { method: "POST", body: { user_id: u.user_id, banned: !u.is_banned } });
+            load();
+          };
+          r.appendChild(label);
+          r.appendChild(btn);
+          uEl.appendChild(r);
+        });
+
+        const eEl = document.getElementById("errors");
+        eEl.innerHTML = (d.recent_errors || []).map(e => `<div class="row"><span>${e.detail.replace(/</g,"&lt;")}</span></div>`).join("") || "No errors logged.";
+      } catch (e) {
+        const err = document.getElementById("err");
+        err.textContent = e.message;
+        err.hidden = false;
+      }
+    }
+
+    document.getElementById("maint-btn").onclick = async () => {
+      await api("/api/owner/settings", { method: "POST", body: { maintenance_mode: !currentMaint } });
+      load();
+    };
+    document.getElementById("rpm-save").onclick = async () => {
+      await api("/api/owner/settings", { method: "POST", body: { default_rpm: Number(document.getElementById("rpm-input").value) } });
+      load();
+    };
+    document.getElementById("ann-save").onclick = async () => {
+      await api("/api/me/state").catch(() => {});
+      await api("/api/owner/settings", { method: "POST", body: { announcement: document.getElementById("ann-input").value } });
+      load();
+    };
+    load();
+  </script>
+</body>
+</html>

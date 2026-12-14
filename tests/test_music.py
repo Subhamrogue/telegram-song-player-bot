@@ -1,118 +1,253 @@
-"""Tests for music_service, player_server endpoints, and player card builder."""
+"""Comprehensive unit, security, recommendation, API, and concurrency tests."""
 
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import json
 import os
 import tempfile
+import time
 import unittest
-from collections import defaultdict
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import urlencode
 
 from aiohttp.test_utils import TestClient, TestServer
 
 import bot as music_bot
-from music_service import ChatQueue, TrackInfo, TrackRegistry, download_audio, search_tracks
-from player_server import create_player_app
+from music_service import MusicService
+from player_server import PlaybackController, create_player_app
+from security import (
+    SlidingWindowRateLimiter,
+    create_stream_token,
+    validate_public_url,
+    verify_stream_token,
+    verify_telegram_init_data,
+)
+from storage import MusicDatabase, TrackRecord
+
+TEST_BOT_TOKEN = "123456789:TEST_BOT_TOKEN_FOR_UNIT_TESTS"
 
 
-class TestMusicService(unittest.TestCase):
-    def test_chat_queue_lifecycle(self) -> None:
-        q = ChatQueue()
-        t1 = TrackInfo("id1", "Song One", "Artist A", 180, "https://example.com/1")
-        t2 = TrackInfo("id2", "Song Two", "Artist B", 210, "https://example.com/2")
+def build_signed_init_data(
+    user_id: int,
+    *,
+    username: str = "tester",
+    first_name: str = "Test",
+    bot_token: str = TEST_BOT_TOKEN,
+    auth_date: int | None = None,
+) -> str:
+    ts = auth_date if auth_date is not None else int(time.time())
+    user_json = json.dumps({"id": user_id, "username": username, "first_name": first_name}, separators=(",", ":"))
+    fields = {"auth_date": str(ts), "query_id": "AAEAAAE", "user": user_json}
+    data_check = "\n".join(f"{k}={v}" for k, v in sorted(fields.items()))
+    secret = hmac.new(b"WebAppData", bot_token.encode("utf-8"), hashlib.sha256).digest()
+    sig = hmac.new(secret, data_check.encode("utf-8"), hashlib.sha256).hexdigest()
+    fields["hash"] = sig
+    return urlencode(fields)
 
-        started, pos = q.add_or_play(t1)
-        self.assertTrue(started)
-        self.assertEqual(pos, 0)
-        self.assertEqual(q.now_playing, t1)
 
-        started2, pos2 = q.add_or_play(t2)
-        self.assertFalse(started2)
-        self.assertEqual(pos2, 1)
+def make_track(tid: str, title: str, artist: str = "Arijit Singh", duration: int = 220) -> TrackRecord:
+    return TrackRecord(
+        track_id=tid,
+        title=title,
+        artist=artist,
+        album="Album",
+        duration=duration,
+        webpage_url=f"https://www.youtube.com/watch?v={tid.ljust(11, '0')[:11]}",
+        thumbnail="https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+    )
 
-        self.assertEqual(q.advance(), t2)
-        self.assertIsNone(q.advance())
 
-    @patch("music_service.yt_dlp.YoutubeDL")
-    def test_search_tracks(self, mock_ydl_cls: MagicMock) -> None:
-        ydl = mock_ydl_cls.return_value.__enter__.return_value
-        ydl.extract_info.return_value = {
-            "entries": [
-                {"title": "Track A", "uploader": "Artist A", "duration": 200, "webpage_url": "https://youtu.be/aaa"},
-                {"title": "Track B", "channel": "Artist B", "duration": 150, "url": "https://youtu.be/bbb"},
-            ]
-        }
-        results = search_tracks("lofi beats", limit=2)
-        self.assertEqual(len(results), 2)
-        self.assertEqual(results[0].title, "Track A")
-        self.assertEqual(results[1].artist, "Artist B")
+class TestSecurity(unittest.TestCase):
+    def test_init_data_verification(self) -> None:
+        raw = build_signed_init_data(1001, username="alice", first_name="Alice")
+        verified = verify_telegram_init_data(raw, TEST_BOT_TOKEN)
+        self.assertEqual(verified.user_id, 1001)
+        self.assertEqual(verified.username, "alice")
 
-    @patch("music_service.yt_dlp.YoutubeDL")
-    def test_download_duration_guard(self, mock_ydl_cls: MagicMock) -> None:
-        ydl = mock_ydl_cls.return_value.__enter__.return_value
-        ydl.extract_info.return_value = {
-            "title": "Long Mix",
-            "uploader": "DJ",
-            "duration": 9999,
-            "webpage_url": "https://youtu.be/long",
-        }
-        with tempfile.TemporaryDirectory() as tmp:
+        with self.assertRaises(ValueError):
+            verify_telegram_init_data(raw + "tamper", TEST_BOT_TOKEN)
+
+        expired = build_signed_init_data(1001, auth_date=int(time.time()) - 100000)
+        with self.assertRaises(ValueError):
+            verify_telegram_init_data(expired, TEST_BOT_TOKEN, max_age_seconds=3600)
+
+    def test_stream_token_and_ssrf(self) -> None:
+        tok = create_stream_token(42, "trk1", TEST_BOT_TOKEN, ttl_seconds=60)
+        self.assertEqual(verify_stream_token(tok, "trk1", TEST_BOT_TOKEN), 42)
+        with self.assertRaises(ValueError):
+            verify_stream_token(tok, "other_track", TEST_BOT_TOKEN)
+
+        for bad in ("http://127.0.0.1:8080", "http://localhost/x", "http://192.168.1.5/a", "file:///etc/passwd"):
             with self.assertRaises(ValueError):
-                download_audio("long mix", Path(tmp), max_duration_sec=600)
+                validate_public_url(bad)
+        self.assertEqual(validate_public_url("https://www.youtube.com/watch?v=abcdefghijk"), "https://www.youtube.com/watch?v=abcdefghijk")
 
-    def test_player_card_and_queue_helpers(self) -> None:
-        t1 = TrackInfo("id1", "Demo Song", "Tester", 185, "https://example.com/demo")
-        music_bot.QUEUES[42] = ChatQueue()
-        self.assertIn("Queue is empty", music_bot._format_queue(42))
-        text, markup = music_bot._player_card(42, t1, True, 0)
-        self.assertIn("Now Playing in Player", text)
-        self.assertIn("http://127.0.0.1:8080/player/42", text)
-        self.assertTrue(len(markup.inline_keyboard) >= 2)
+    def test_rate_limiter(self) -> None:
+        rl = SlidingWindowRateLimiter(default_rpm=3, window_seconds=60)
+        self.assertTrue(rl.allow(1, now=10.0))
+        self.assertTrue(rl.allow(1, now=10.1))
+        self.assertTrue(rl.allow(1, now=10.2))
+        self.assertFalse(rl.allow(1, now=10.3))
+        self.assertTrue(rl.allow(1, now=75.0))
 
-    def test_resolve_player_base_url(self) -> None:
+
+class TestRecommendationAndCache(unittest.TestCase):
+    def test_recommendation_filtering_and_diversity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = MusicService(Path(tmp), max_duration_sec=600)
+            seed = make_track("seed1", "Tum Hi Ho (From Aashiqui 2)", "Arijit Singh", 260)
+            candidates = [
+                seed,  # duplicate id
+                make_track("dup_t", "Tum Hi Ho [Lyrics]", "Arijit Singh", 255),  # normalized duplicate
+                make_track("noise1", "Tum Hi Ho Interview Reaction", "Channel", 300),  # noise
+                make_track("short1", "Teaser", "Arijit Singh", 20),  # too short
+                make_track("r1", "Chahun Main Ya Naa", "Arijit Singh", 304),
+                make_track("r2", "Agar Tum Saath Ho", "Arijit Singh", 341),
+                make_track("r3", "Hamari Adhuri Kahani", "Arijit Singh", 390),
+                make_track("r4", "Channa Mereya", "Pritam", 290),
+                make_track("hist1", "Already Played", "Pritam", 210),
+            ]
+            recs = svc.rank_and_filter_candidates(
+                candidates,
+                seed_track=seed,
+                exclude_ids={"hist1"},
+                exclude_titles=set(),
+                preferred_artists=["Pritam"],
+                count=5,
+            )
+            titles = [r.title for r in recs]
+            self.assertNotIn("Tum Hi Ho [Lyrics]", titles)
+            self.assertNotIn("Tum Hi Ho Interview Reaction", titles)
+            self.assertNotIn("Teaser", titles)
+            self.assertNotIn("Already Played", titles)
+            self.assertEqual(len(recs), 4)
+            # Diversity check: Channa Mereya inserted before 3rd consecutive Arijit Singh track
+            self.assertEqual(titles[2], "Channa Mereya")
+
+    def test_lru_cache_eviction(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            svc = MusicService(d, max_cache_bytes=1500)
+            f1 = d / "old_high.m4a"
+            f2 = d / "new_high.m4a"
+            f1.write_bytes(b"a" * 1000)
+            os.utime(f1, (1000, 1000))
+            f2.write_bytes(b"b" * 1000)
+            os.utime(f2, (2000, 2000))
+            svc._evict_lru_cache()
+            self.assertFalse(f1.exists())
+            self.assertTrue(f2.exists())
+
+
+class TestProductionAppAndConcurrency(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmpdir.name)
+        self.db = MusicDatabase(self.root / "test.db")
+        await self.db.connect()
+        self.music = MusicService(self.root / "downloads", max_duration_sec=600)
+        self.controller = PlaybackController(self.db, self.music, TEST_BOT_TOKEN)
+        self.limiter = SlidingWindowRateLimiter(default_rpm=500)
+        self.app = create_player_app(
+            db=self.db,
+            music=self.music,
+            controller=self.controller,
+            bot_token=TEST_BOT_TOKEN,
+            owner_ids={9999},
+            rate_limiter=self.limiter,
+        )
+        self.client = TestClient(TestServer(self.app))
+        await self.client.start_server()
+
+    async def asyncTearDown(self) -> None:
+        await self.client.close()
+        await self.db.close()
+        self.tmpdir.cleanup()
+
+    async def test_multi_user_next_previous_and_owner_security(self) -> None:
+        hdr_a = {"X-Telegram-Init-Data": build_signed_init_data(1001, username="alice")}
+        hdr_b = {"X-Telegram-Init-Data": build_signed_init_data(2002, username="bob")}
+        hdr_owner = {"X-Telegram-Init-Data": build_signed_init_data(9999, username="owner")}
+
+        # Unauthenticated request must fail
+        unauth = await self.client.get("/api/me/state")
+        self.assertEqual(unauth.status, 401)
+
+        t1 = make_track("trk1", "Tum Hi Ho", "Arijit Singh")
+        t2 = make_track("trk2", "Chahun Main Ya Naa", "Arijit Singh")
+        t3 = make_track("trk3", "Agar Tum Saath Ho", "Alka Yagnik")
+        t_bob = make_track("trkb", "Blinding Lights", "The Weeknd")
+
+        with patch.object(self.music, "recommend_tracks", AsyncMock(return_value=[t2, t3])), patch.object(
+            self.music, "ensure_downloaded", AsyncMock(return_value=self.root / "dummy.m4a")
+        ):
+            r_play = await self.client.post("/api/me/play", headers=hdr_a, json={"track": t1.to_dict()})
+            self.assertEqual(r_play.status, 200)
+            s_a = await r_play.json()
+            self.assertEqual(s_a["session"]["current_track"]["track_id"], "trk1")
+            self.assertEqual(len(s_a["session"]["queue"]), 2)
+
+            # User B has an isolated session
+            r_bob = await self.client.post("/api/me/play", headers=hdr_b, json={"track": t_bob.to_dict()})
+            self.assertEqual((await r_bob.json())["session"]["current_track"]["track_id"], "trkb")
+            s_a_again = await (await self.client.get("/api/me/state", headers=hdr_a)).json()
+            self.assertEqual(s_a_again["session"]["current_track"]["track_id"], "trk1")
+
+            # Next plays t2, then Previous returns to t1 (exact history, not random), then Next returns to t2
+            s_next = await (await self.client.post("/api/me/next", headers=hdr_a)).json()
+            self.assertEqual(s_next["session"]["current_track"]["track_id"], "trk2")
+            s_prev = await (await self.client.post("/api/me/previous", headers=hdr_a)).json()
+            self.assertEqual(s_prev["session"]["current_track"]["track_id"], "trk1")
+            s_fwd = await (await self.client.post("/api/me/next", headers=hdr_a)).json()
+            self.assertEqual(s_fwd["session"]["current_track"]["track_id"], "trk2")
+
+        # Favorites & Playlists
+        fav_res = await (await self.client.post("/api/me/favorite", headers=hdr_a, json={"track": t1.to_dict()})).json()
+        self.assertTrue(fav_res["is_favorite"])
+        pl_res = await (await self.client.post("/api/me/playlists", headers=hdr_a, json={"name": "Night Drive"})).json()
+        pl_id = pl_res["playlists"][0]["id"]
+        await self.client.post(f"/api/me/playlists/{pl_id}/add", headers=hdr_a, json={"track": t1.to_dict()})
+
+        # Signed stream endpoint serves cached file & rejects forged tokens
+        cached_audio = self.root / "sample.m4a"
+        cached_audio.write_bytes(b"RIFFDEMOAUDIO")
+        with patch.object(self.music, "ensure_downloaded", AsyncMock(return_value=cached_audio)):
+            stream_url = s_next["stream_url"]
+            ok_stream = await self.client.get(stream_url)
+            self.assertEqual(ok_stream.status, 200)
+            bad_stream = await self.client.get("/stream/trk2?st=bad.123.sig")
+            self.assertEqual(bad_stream.status, 401)
+
+        # Owner dashboard rejects non-owner and allows owner
+        self.assertEqual((await self.client.get("/api/owner/dashboard", headers=hdr_a)).status, 403)
+        dash = await self.client.get("/api/owner/dashboard", headers=hdr_owner)
+        self.assertEqual(dash.status, 200)
+        dash_data = await dash.json()
+        self.assertEqual(dash_data["total_users"], 3)
+        self.assertGreaterEqual(dash_data["total_songs_played"], 3)
+
+    async def test_concurrency_1_10_50_100_users(self) -> None:
+        t1 = make_track("conc1", "Test Song", "Artist")
+        await self.db.upsert_track(t1)
+
+        async def _hit_user(uid: int) -> int:
+            hdr = {"X-Telegram-Init-Data": build_signed_init_data(5000 + uid, username=f"u{uid}")}
+            r1 = await self.client.get("/api/me/state", headers=hdr)
+            return r1.status
+
+        for batch_size in (1, 10, 50, 100):
+            statuses = await asyncio.gather(*(_hit_user(i) for i in range(batch_size)))
+            self.assertTrue(all(s == 200 for s in statuses), f"Batch {batch_size} failed: {statuses}")
+
+    def test_resolve_player_base_url_helper(self) -> None:
         with patch.dict(os.environ, {"RAILWAY_PUBLIC_DOMAIN": "demo.up.railway.app"}, clear=True):
             self.assertEqual(music_bot._resolve_player_base_url(8080), "https://demo.up.railway.app")
         with patch.dict(os.environ, {"RENDER_EXTERNAL_URL": "https://demo.onrender.com/"}, clear=True):
             self.assertEqual(music_bot._resolve_player_base_url(10000), "https://demo.onrender.com")
-
-
-class TestPlayerServer(unittest.IsolatedAsyncioTestCase):
-    async def test_player_endpoints(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            queues: dict[int, ChatQueue] = defaultdict(ChatQueue)
-            registry = TrackRegistry(Path(tmp))
-            t1 = registry.register(TrackInfo("abc123", "Track One", "Singer", 120, "https://example.com/1"))
-            t2 = registry.register(TrackInfo("def456", "Track Two", "Singer", 140, "https://example.com/2"))
-            queues[77].add_or_play(t1)
-            queues[77].add_or_play(t2)
-
-            app = create_player_app(lambda cid: queues[cid], registry)
-            async with TestClient(TestServer(app)) as client:
-                health = await client.get("/health")
-                self.assertEqual(health.status, 200)
-                self.assertEqual((await health.json())["status"], "ok")
-
-                page = await client.get("/player/77")
-                self.assertEqual(page.status, 200)
-                body = await page.text()
-                self.assertIn("const chatId = 77", body)
-                self.assertIn("telegram-web-app.js", body)
-                self.assertIn("PulseWave", body)
-
-                state_resp = await client.get("/api/state/77")
-                self.assertEqual(state_resp.status, 200)
-                state = await state_resp.json()
-                self.assertEqual(state["now_playing"]["track_id"], "abc123")
-                self.assertEqual(len(state["upcoming"]), 1)
-
-                jump_resp = await client.post("/api/jump/77/0")
-                self.assertEqual(jump_resp.status, 200)
-                jumped = await jump_resp.json()
-                self.assertEqual(jumped["now_playing"]["track_id"], "def456")
-
-                next_resp = await client.post("/api/next/77")
-                self.assertEqual(next_resp.status, 200)
-                nxt = await next_resp.json()
-                self.assertIsNone(nxt["now_playing"])
 
 
 if __name__ == "__main__":

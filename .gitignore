@@ -11,6 +11,8 @@ downloads/
 *.webm
 *.session
 *.db
+*.db-wal
+*.db-shm
 *.sqlite3
 *.log
 .vscode/
