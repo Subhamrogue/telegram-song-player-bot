@@ -1,5 +1,6 @@
 """Tests for music_service, player_server endpoints, and player card builder."""
 
+import os
 import tempfile
 import unittest
 from collections import defaultdict
@@ -67,6 +68,12 @@ class TestMusicService(unittest.TestCase):
         self.assertIn("http://127.0.0.1:8080/player/42", text)
         self.assertTrue(len(markup.inline_keyboard) >= 2)
 
+    def test_resolve_player_base_url(self) -> None:
+        with patch.dict(os.environ, {"RAILWAY_PUBLIC_DOMAIN": "demo.up.railway.app"}, clear=True):
+            self.assertEqual(music_bot._resolve_player_base_url(8080), "https://demo.up.railway.app")
+        with patch.dict(os.environ, {"RENDER_EXTERNAL_URL": "https://demo.onrender.com/"}, clear=True):
+            self.assertEqual(music_bot._resolve_player_base_url(10000), "https://demo.onrender.com")
+
 
 class TestPlayerServer(unittest.IsolatedAsyncioTestCase):
     async def test_player_endpoints(self) -> None:
@@ -80,6 +87,10 @@ class TestPlayerServer(unittest.IsolatedAsyncioTestCase):
 
             app = create_player_app(lambda cid: queues[cid], registry)
             async with TestClient(TestServer(app)) as client:
+                health = await client.get("/health")
+                self.assertEqual(health.status, 200)
+                self.assertEqual((await health.json())["status"], "ok")
+
                 page = await client.get("/player/77")
                 self.assertEqual(page.status, 200)
                 body = await page.text()

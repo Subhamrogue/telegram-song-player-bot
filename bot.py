@@ -28,11 +28,24 @@ load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
 
+def _resolve_player_base_url(port: int) -> str:
+    explicit = os.getenv("PLAYER_BASE_URL", "").strip()
+    if explicit:
+        return explicit.rstrip("/")
+    render_url = os.getenv("RENDER_EXTERNAL_URL", "").strip()
+    if render_url:
+        return render_url.rstrip("/")
+    railway_domain = os.getenv("RAILWAY_PUBLIC_DOMAIN", "").strip()
+    if railway_domain:
+        return f"https://{railway_domain}".rstrip("/")
+    return f"http://127.0.0.1:{port}"
+
+
 DOWNLOAD_DIR = Path(os.getenv("DOWNLOAD_DIR", "downloads"))
 MAX_DURATION_SEC = int(os.getenv("MAX_DURATION_SEC", "600"))
-PLAYER_HOST = os.getenv("PLAYER_HOST", "127.0.0.1")
-PLAYER_PORT = int(os.getenv("PLAYER_PORT", "8080"))
-PLAYER_BASE_URL = os.getenv("PLAYER_BASE_URL", f"http://127.0.0.1:{PLAYER_PORT}").rstrip("/")
+PLAYER_PORT = int(os.getenv("PORT") or os.getenv("PLAYER_PORT", "8080"))
+PLAYER_HOST = os.getenv("PLAYER_HOST") or ("0.0.0.0" if os.getenv("PORT") else "127.0.0.1")
+PLAYER_BASE_URL = _resolve_player_base_url(PLAYER_PORT)
 
 QUEUES: dict[int, ChatQueue] = defaultdict(ChatQueue)
 REGISTRY = TrackRegistry(download_dir=DOWNLOAD_DIR, max_duration_sec=MAX_DURATION_SEC)

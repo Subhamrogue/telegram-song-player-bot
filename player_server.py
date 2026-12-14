@@ -199,6 +199,11 @@ def create_player_app(
             raise web.HTTPInternalServerError(text=str(exc)) from exc
         return web.FileResponse(path=filepath)
 
+    async def handle_health(request: web.Request) -> web.Response:
+        return web.json_response({"status": "ok"})
+
+    app.router.add_get("/", handle_health)
+    app.router.add_get("/health", handle_health)
     app.router.add_get("/player/{chat_id}", handle_player_page)
     app.router.add_get("/api/state/{chat_id}", handle_state)
     app.router.add_post("/api/next/{chat_id}", handle_next)

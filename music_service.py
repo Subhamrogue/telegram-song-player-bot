@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import os
 from collections import deque
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -114,6 +115,17 @@ def _to_track(info: dict[str, Any]) -> TrackInfo:
     )
 
 
+def _base_ydl_opts() -> dict[str, Any]:
+    opts: dict[str, Any] = {
+        "quiet": True,
+        "no_warnings": True,
+    }
+    cookies = os.getenv("YTDLP_COOKIES_FILE", "").strip()
+    if cookies and Path(cookies).is_file():
+        opts["cookiefile"] = cookies
+    return opts
+
+
 def search_tracks(query: str, limit: int = 5) -> list[TrackInfo]:
     """Search audio tracks without downloading media."""
     cleaned = query.strip()
@@ -122,8 +134,7 @@ def search_tracks(query: str, limit: int = 5) -> list[TrackInfo]:
 
     target = cleaned if _is_url(cleaned) else f"ytsearch{limit}:{cleaned}"
     ydl_opts = {
-        "quiet": True,
-        "no_warnings": True,
+        **_base_ydl_opts(),
         "extract_flat": True,
         "skip_download": True,
     }
@@ -157,8 +168,7 @@ def download_audio(
         target = f"ytsearch1:{target}"
 
     probe_opts = {
-        "quiet": True,
-        "no_warnings": True,
+        **_base_ydl_opts(),
         "noplaylist": True,
         "skip_download": True,
     }
@@ -178,8 +188,7 @@ def download_audio(
         )
 
     dl_opts = {
-        "quiet": True,
-        "no_warnings": True,
+        **_base_ydl_opts(),
         "noplaylist": True,
         "format": "bestaudio[ext=m4a]/bestaudio/best",
         "outtmpl": str(output_dir / "%(id)s.%(ext)s"),
