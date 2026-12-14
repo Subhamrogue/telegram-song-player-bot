@@ -275,14 +275,18 @@ async def main() -> None:
     if not token:
         raise RuntimeError("BOT_TOKEN environment variable is not set.")
 
-    app = create_player_app(lambda cid: QUEUES[cid], REGISTRY)
+    bot = Bot(token=token)
+    app = create_player_app(
+        lambda cid: QUEUES[cid],
+        REGISTRY,
+        send_audio_cb=lambda cid, tid: _send_track_audio(cid, tid, bot),
+    )
     runner = web.AppRunner(app)
     await runner.setup()
     site = web.TCPSite(runner, PLAYER_HOST, PLAYER_PORT)
     await site.start()
     logger.info("Web Audio Player listening at http://%s:%s/player/<chat_id>", PLAYER_HOST, PLAYER_PORT)
 
-    bot = Bot(token=token)
     dp = Dispatcher()
     dp.include_router(router)
     try:
