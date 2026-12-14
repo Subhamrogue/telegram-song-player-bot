@@ -142,6 +142,37 @@ class TestRecommendationAndCache(unittest.TestCase):
             self.assertFalse(f1.exists())
             self.assertTrue(f2.exists())
 
+    @patch("music_service.yt_dlp.YoutubeDL")
+    def test_soundcloud_fallback_on_youtube_bot_block(self, mock_ydl_cls: MagicMock) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            svc = MusicService(d, max_duration_sec=600)
+            trk = make_track("ytfail1", "Tum Hi Ho", "Arijit Singh", 260)
+            fallback_file = d / "ytfail1_high.mp3"
+            fallback_file.write_bytes(b"MP3DATA")
+
+            ydl = mock_ydl_cls.return_value.__enter__.return_value
+
+            def _extract(target: str, download: bool = False):
+                if "youtube.com" in target:
+                    raise RuntimeError("Sign in to confirm you're not a bot")
+                if target.startswith("scsearch5:"):
+                    return {
+                        "entries": [
+                            {"title": "Tum Hi Ho (Slowed + Reverb)", "duration": 310, "webpage_url": "https://soundcloud.com/a/slow"},
+                            {"title": "Tum Hi Ho - Arijit Singh", "duration": 260, "webpage_url": "https://soundcloud.com/a/orig"},
+                        ]
+                    }
+                if target == "https://soundcloud.com/a/orig":
+                    return {"id": "sc1", "ext": "mp3"}
+                return None
+
+            ydl.extract_info.side_effect = _extract
+            ydl.prepare_filename.return_value = str(fallback_file)
+
+            result = svc._sync_download(trk, "high")
+            self.assertEqual(result, fallback_file)
+
 
 class TestProductionAppAndConcurrency(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:

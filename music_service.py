@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import os
 import re
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -104,15 +106,31 @@ def _to_track(info: dict[str, Any]) -> TrackRecord:
     )
 
 
+def _resolve_cookies_path() -> str | None:
+    cookies = os.getenv("YTDLP_COOKIES_FILE", "").strip()
+    if cookies and Path(cookies).is_file():
+        return cookies
+    b64 = os.getenv("YTDLP_COOKIES_B64", "").strip()
+    if b64:
+        target = Path(tempfile.gettempdir()) / "pulsewave_yt_cookies.txt"
+        if not target.exists():
+            try:
+                target.write_bytes(base64.b64decode(b64))
+            except Exception:
+                return None
+        return str(target)
+    return None
+
+
 def _base_ydl_opts() -> dict[str, Any]:
     opts: dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
         "socket_timeout": 15,
     }
-    cookies = os.getenv("YTDLP_COOKIES_FILE", "").strip()
-    if cookies and Path(cookies).is_file():
-        opts["cookiefile"] = cookies
+    cookie_path = _resolve_cookies_path()
+    if cookie_path:
+        opts["cookiefile"] = cookie_path
     return opts
 
 
@@ -161,14 +179,25 @@ class MusicService:
 
     def _sync_search(self, query: str, limit: int) -> list[TrackRecord]:
         self.api_calls += 1
-        target = query if _is_url(query) else f"ytsearch{limit}:{query}"
         ydl_opts = {
             **_base_ydl_opts(),
             "extract_flat": True,
             "skip_download": True,
         }
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            data = ydl.extract_info(target, download=False)
+        if _is_url(query):
+            targets = [query]
+        else:
+            targets = [f"ytsearch{limit}:{query}", f"scsearch{limit}:{query}"]
+
+        data = None
+        for target in targets:
+            try:
+                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                    data = ydl.extract_info(target, download=False)
+                if data and (data.get("entries") or _is_url(query)):
+                    break
+            except Exception:
+                data = None
         if not data:
             return []
         entries = data.get("entries") if "entries" in data else [data]
@@ -249,6 +278,43 @@ class MusicService:
                 return entry
         return None
 
+    def _pick_soundcloud_match(self, track: TrackRecord) -> str | None:
+        clean_title = _normalize_title(track.title)
+        artist = track.artist if track.artist != "Unknown Artist" else ""
+        query = f"scsearch5:{clean_title} {artist}".strip()
+        opts = {
+            **_base_ydl_opts(),
+            "extract_flat": True,
+            "skip_download": True,
+        }
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            data = ydl.extract_info(query, download=False)
+        entries = [e for e in ((data or {}).get("entries") or []) if e and (e.get("webpage_url") or e.get("url"))]
+        if not entries:
+            return None
+
+        seed_lower = track.title.lower()
+        mod_words = ("slowed", "reverb", "8d", "lofi", "nightcore", "remix", "cover", "mashup", "sped up")
+        best_url: str | None = None
+        best_score = -999.0
+        for e in entries:
+            dur = int(e.get("duration") or 0)
+            if dur and (dur < 45 or dur > self.max_duration_sec):
+                continue
+            cand_title = str(e.get("title") or "").lower()
+            score = 0.0
+            if clean_title and clean_title in _normalize_title(cand_title):
+                score += 3.0
+            for w in mod_words:
+                if w in cand_title and w not in seed_lower:
+                    score -= 2.5
+            if artist and artist.lower() in cand_title:
+                score += 1.5
+            if score > best_score:
+                best_score = score
+                best_url = str(e.get("webpage_url") or e.get("url"))
+        return best_url
+
     def _sync_download(self, track: TrackRecord, quality: str) -> Path:
         self.api_calls += 1
         self.download_dir.mkdir(parents=True, exist_ok=True)
@@ -262,14 +328,31 @@ class MusicService:
             "outtmpl": str(self.download_dir / f"{track.track_id}_{quality}.%(ext)s"),
             "max_filesize": 48 * 1024 * 1024,
         }
-        with yt_dlp.YoutubeDL(dl_opts) as ydl:
-            info = ydl.extract_info(track.webpage_url, download=True)
-            if not info:
-                raise RuntimeError("Audio download failed.")
-            path = Path(ydl.prepare_filename(info))
-        if not path.exists():
-            raise FileNotFoundError(f"Downloaded file missing: {path}")
-        return path
+
+        primary_err: Exception | None = None
+        try:
+            with yt_dlp.YoutubeDL(dl_opts) as ydl:
+                info = ydl.extract_info(track.webpage_url, download=True)
+                if info:
+                    path = Path(ydl.prepare_filename(info))
+                    if path.exists():
+                        return path
+        except Exception as exc:
+            primary_err = exc
+
+        # Fallback to SoundCloud when YouTube blocks cloud datacenter IPs without cookies.
+        fallback_url = self._pick_soundcloud_match(track)
+        if fallback_url:
+            with yt_dlp.YoutubeDL(dl_opts) as ydl:
+                info = ydl.extract_info(fallback_url, download=True)
+                if info:
+                    path = Path(ydl.prepare_filename(info))
+                    if path.exists():
+                        return path
+
+        if primary_err:
+            raise primary_err
+        raise RuntimeError("Audio download failed across all sources.")
 
     def _evict_lru_cache(self) -> None:
         if not self.download_dir.exists():

@@ -340,6 +340,9 @@ def create_player_app(
     async def handle_health(request: web.Request) -> web.Response:
         return web.json_response({"status": "ok", "uptime_sec": int(time.monotonic() - start_monotonic)})
 
+    async def handle_favicon(request: web.Request) -> web.Response:
+        return web.Response(status=204)
+
     async def handle_app_page(request: web.Request) -> web.Response:
         return web.FileResponse(FRONTEND_DIR / "index.html")
 
@@ -621,6 +624,7 @@ def create_player_app(
 
     app.router.add_get("/", handle_health)
     app.router.add_get("/health", handle_health)
+    app.router.add_get("/favicon.ico", handle_favicon)
     app.router.add_get("/app", handle_app_page)
     app.router.add_get("/player/{chat_id}", handle_app_page)
     app.router.add_get("/owner", handle_owner_page)
