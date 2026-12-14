@@ -127,7 +127,7 @@ async def cmd_start(message: Message) -> None:
     await message.answer(
         "Welcome to the Telegram Song Playing Bot!\n\n"
         "Play songs in the Web Audio Player without flooding chat, and request the audio file anytime:\n"
-        "/play <song name or URL> - Load song into the player\n"
+        "/play <song name or URL> - Load song into the player (or just type a song name!)\n"
         "/search <song name> - Pick from top 5 results\n"
         "/send - Send the currently playing song as an audio file\n"
         "/queue - View current queue\n"
@@ -142,13 +142,7 @@ async def cmd_help(message: Message) -> None:
     await cmd_start(message)
 
 
-@router.message(Command("play"))
-async def cmd_play(message: Message, command: CommandObject) -> None:
-    query = (command.args or "").strip()
-    if not query:
-        await message.answer("Usage: /play <song name or URL>")
-        return
-
+async def _load_song_into_player(message: Message, query: str) -> None:
     wait_msg = await message.answer(f"Searching for '{query}'...")
     try:
         results = await asyncio.to_thread(search_tracks, query, 1)
@@ -167,6 +161,23 @@ async def cmd_play(message: Message, command: CommandObject) -> None:
 
     text, markup = _player_card(message.chat.id, track, started_now, pos)
     await wait_msg.edit_text(text, reply_markup=markup)
+
+
+@router.message(Command("play"))
+async def cmd_play(message: Message, command: CommandObject) -> None:
+    query = (command.args or "").strip()
+    if not query:
+        await message.answer("Usage: /play <song name or URL>")
+        return
+    await _load_song_into_player(message, query)
+
+
+@router.message(F.text & ~F.text.startswith("/"))
+async def msg_plain_song(message: Message) -> None:
+    query = (message.text or "").strip()
+    if not query:
+        return
+    await _load_song_into_player(message, query)
 
 
 @router.message(Command("search"))

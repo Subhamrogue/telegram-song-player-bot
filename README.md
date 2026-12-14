@@ -3,7 +3,7 @@
 A Python Telegram music bot built with `aiogram`, `aiohttp`, and `yt-dlp`. It plays tracks inside a **Telegram Mini App** audio player (over HTTPS) **without flooding the chat**, and sends the playable audio file on demand whenever the user taps **Send Audio File** or runs `/send`.
 
 ## Features
-- `/play <song name or URL>` — Loads the song into the live player and sends an interactive Player Card
+- `/play <song name or URL>` (or just type a song name directly in chat) — Loads the song into the live player and sends an interactive Player Card
 - `/search <song name>` — Pick from top 5 search results using inline buttons
 - **Telegram Mini App / Web Audio Player** (`/player/<chat_id>`) — Streams audio with seekbar, auto-advance, queue view, and an in-app **Send Audio to Chat** button
 - **On-Demand Audio Delivery** (`/send` or **Send Audio File** button) — Sends the audio file in Telegram chat only when requested
