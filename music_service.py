@@ -1,9 +1,11 @@
-"""Audio search, download, and per-chat queue management via yt-dlp."""
+"""Audio search, download caching, and per-chat queue management via yt-dlp."""
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -13,36 +15,81 @@ import yt_dlp
 
 @dataclass(frozen=True)
 class TrackInfo:
+    track_id: str
     title: str
     artist: str
     duration: int
     webpage_url: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
 
 
 @dataclass
 class ChatQueue:
     now_playing: TrackInfo | None = None
     upcoming: deque[TrackInfo] = field(default_factory=deque)
-    is_active: bool = False
 
-    def enqueue(self, track: TrackInfo) -> int:
+    def add_or_play(self, track: TrackInfo) -> tuple[bool, int]:
+        """Set as now_playing if idle, otherwise enqueue. Returns (started_immediately, queue_pos)."""
+        if self.now_playing is None:
+            self.now_playing = track
+            return True, 0
         self.upcoming.append(track)
-        return len(self.upcoming)
+        return False, len(self.upcoming)
 
-    def pop_next(self) -> TrackInfo | None:
+    def advance(self) -> TrackInfo | None:
         if not self.upcoming:
             self.now_playing = None
-            self.is_active = False
             return None
-        nxt = self.upcoming.popleft()
-        self.now_playing = nxt
-        self.is_active = True
-        return nxt
+        self.now_playing = self.upcoming.popleft()
+        return self.now_playing
 
-    def clear(self) -> int:
+    def clear_upcoming(self) -> int:
         count = len(self.upcoming)
         self.upcoming.clear()
         return count
+
+
+class TrackRegistry:
+    """In-memory index of tracks and cached local audio files."""
+
+    def __init__(self, download_dir: Path, max_duration_sec: int = 600) -> None:
+        self.download_dir = download_dir
+        self.max_duration_sec = max_duration_sec
+        self.tracks: dict[str, TrackInfo] = {}
+        self.files: dict[str, Path] = {}
+        self._locks: dict[str, asyncio.Lock] = {}
+
+    def register(self, track: TrackInfo) -> TrackInfo:
+        self.tracks[track.track_id] = track
+        return track
+
+    def get_track(self, track_id: str) -> TrackInfo | None:
+        return self.tracks.get(track_id)
+
+    async def ensure_downloaded(self, track_id: str) -> tuple[Path, TrackInfo]:
+        track = self.tracks.get(track_id)
+        if not track:
+            raise ValueError("Track not found.")
+
+        cached = self.files.get(track_id)
+        if cached and cached.exists():
+            return cached, track
+
+        lock = self._locks.setdefault(track_id, asyncio.Lock())
+        async with lock:
+            cached = self.files.get(track_id)
+            if cached and cached.exists():
+                return cached, track
+            filepath, updated_track = await asyncio.to_thread(
+                download_audio,
+                track.webpage_url or track.title,
+                self.download_dir,
+                self.max_duration_sec,
+            )
+            self.files[track_id] = filepath
+            return filepath, updated_track
 
 
 def _is_url(value: str) -> bool:
@@ -50,12 +97,20 @@ def _is_url(value: str) -> bool:
     return parsed.scheme in ("http", "https") and bool(parsed.netloc)
 
 
+def _make_track_id(url: str, title: str) -> str:
+    raw = (url or title).encode("utf-8", errors="ignore")
+    return hashlib.sha1(raw).hexdigest()[:12]
+
+
 def _to_track(info: dict[str, Any]) -> TrackInfo:
+    title = str(info.get("title") or "Unknown Title")
+    url = str(info.get("webpage_url") or info.get("url") or "")
     return TrackInfo(
-        title=str(info.get("title") or "Unknown Title"),
+        track_id=_make_track_id(url, title),
+        title=title,
         artist=str(info.get("uploader") or info.get("channel") or "Unknown Artist"),
         duration=int(info.get("duration") or 0),
-        webpage_url=str(info.get("webpage_url") or info.get("url") or ""),
+        webpage_url=url,
     )
 
 

@@ -1,29 +1,35 @@
-"""Tests for music_service queue and mocked yt-dlp search/download."""
+"""Tests for music_service, player_server endpoints, and player card builder."""
 
 import tempfile
 import unittest
+from collections import defaultdict
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+from aiohttp.test_utils import TestClient, TestServer
+
 import bot as music_bot
-from music_service import ChatQueue, TrackInfo, download_audio, search_tracks
+from music_service import ChatQueue, TrackInfo, TrackRegistry, download_audio, search_tracks
+from player_server import create_player_app
 
 
 class TestMusicService(unittest.TestCase):
     def test_chat_queue_lifecycle(self) -> None:
         q = ChatQueue()
-        t1 = TrackInfo("Song One", "Artist A", 180, "https://example.com/1")
-        t2 = TrackInfo("Song Two", "Artist B", 210, "https://example.com/2")
-        self.assertEqual(q.enqueue(t1), 1)
-        self.assertEqual(q.enqueue(t2), 2)
+        t1 = TrackInfo("id1", "Song One", "Artist A", 180, "https://example.com/1")
+        t2 = TrackInfo("id2", "Song Two", "Artist B", 210, "https://example.com/2")
 
-        self.assertEqual(q.pop_next(), t1)
-        self.assertTrue(q.is_active)
+        started, pos = q.add_or_play(t1)
+        self.assertTrue(started)
+        self.assertEqual(pos, 0)
         self.assertEqual(q.now_playing, t1)
 
-        self.assertEqual(q.clear(), 1)
-        self.assertIsNone(q.pop_next())
-        self.assertFalse(q.is_active)
+        started2, pos2 = q.add_or_play(t2)
+        self.assertFalse(started2)
+        self.assertEqual(pos2, 1)
+
+        self.assertEqual(q.advance(), t2)
+        self.assertIsNone(q.advance())
 
     @patch("music_service.yt_dlp.YoutubeDL")
     def test_search_tracks(self, mock_ydl_cls: MagicMock) -> None:
@@ -52,9 +58,43 @@ class TestMusicService(unittest.TestCase):
             with self.assertRaises(ValueError):
                 download_audio("long mix", Path(tmp), max_duration_sec=600)
 
-    def test_format_queue_helper(self) -> None:
+    def test_player_card_and_queue_helpers(self) -> None:
+        t1 = TrackInfo("id1", "Demo Song", "Tester", 185, "https://example.com/demo")
         music_bot.QUEUES[42] = ChatQueue()
         self.assertIn("Queue is empty", music_bot._format_queue(42))
+        text, markup = music_bot._player_card(42, t1, True, 0)
+        self.assertIn("Now Playing in Player", text)
+        self.assertIn("http://127.0.0.1:8080/player/42", text)
+        self.assertTrue(len(markup.inline_keyboard) >= 2)
+
+
+class TestPlayerServer(unittest.IsolatedAsyncioTestCase):
+    async def test_player_endpoints(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            queues: dict[int, ChatQueue] = defaultdict(ChatQueue)
+            registry = TrackRegistry(Path(tmp))
+            t1 = registry.register(TrackInfo("abc123", "Track One", "Singer", 120, "https://example.com/1"))
+            t2 = registry.register(TrackInfo("def456", "Track Two", "Singer", 140, "https://example.com/2"))
+            queues[77].add_or_play(t1)
+            queues[77].add_or_play(t2)
+
+            app = create_player_app(lambda cid: queues[cid], registry)
+            async with TestClient(TestServer(app)) as client:
+                page = await client.get("/player/77")
+                self.assertEqual(page.status, 200)
+                body = await page.text()
+                self.assertIn("const chatId = 77", body)
+
+                state_resp = await client.get("/api/state/77")
+                self.assertEqual(state_resp.status, 200)
+                state = await state_resp.json()
+                self.assertEqual(state["now_playing"]["track_id"], "abc123")
+                self.assertEqual(len(state["upcoming"]), 1)
+
+                next_resp = await client.post("/api/next/77")
+                self.assertEqual(next_resp.status, 200)
+                nxt = await next_resp.json()
+                self.assertEqual(nxt["now_playing"]["track_id"], "def456")
 
 
 if __name__ == "__main__":
