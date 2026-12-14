@@ -95,6 +95,8 @@ class TestPlayerServer(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(page.status, 200)
                 body = await page.text()
                 self.assertIn("const chatId = 77", body)
+                self.assertIn("telegram-web-app.js", body)
+                self.assertIn("PulseWave", body)
 
                 state_resp = await client.get("/api/state/77")
                 self.assertEqual(state_resp.status, 200)
@@ -102,10 +104,15 @@ class TestPlayerServer(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(state["now_playing"]["track_id"], "abc123")
                 self.assertEqual(len(state["upcoming"]), 1)
 
+                jump_resp = await client.post("/api/jump/77/0")
+                self.assertEqual(jump_resp.status, 200)
+                jumped = await jump_resp.json()
+                self.assertEqual(jumped["now_playing"]["track_id"], "def456")
+
                 next_resp = await client.post("/api/next/77")
                 self.assertEqual(next_resp.status, 200)
                 nxt = await next_resp.json()
-                self.assertEqual(nxt["now_playing"]["track_id"], "def456")
+                self.assertIsNone(nxt["now_playing"])
 
 
 if __name__ == "__main__":

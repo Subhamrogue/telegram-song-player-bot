@@ -21,6 +21,7 @@ class TrackInfo:
     artist: str
     duration: int
     webpage_url: str
+    thumbnail: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -45,6 +46,15 @@ class ChatQueue:
             return None
         self.now_playing = self.upcoming.popleft()
         return self.now_playing
+
+    def jump_to(self, index: int) -> TrackInfo | None:
+        if index < 0 or index >= len(self.upcoming):
+            return None
+        items = list(self.upcoming)
+        chosen = items.pop(index)
+        self.upcoming = deque(items)
+        self.now_playing = chosen
+        return chosen
 
     def clear_upcoming(self) -> int:
         count = len(self.upcoming)
@@ -106,12 +116,15 @@ def _make_track_id(url: str, title: str) -> str:
 def _to_track(info: dict[str, Any]) -> TrackInfo:
     title = str(info.get("title") or "Unknown Title")
     url = str(info.get("webpage_url") or info.get("url") or "")
+    thumbs = info.get("thumbnails") or []
+    thumb = str(info.get("thumbnail") or (thumbs[-1].get("url") if thumbs and isinstance(thumbs[-1], dict) else "") or "")
     return TrackInfo(
         track_id=_make_track_id(url, title),
         title=title,
         artist=str(info.get("uploader") or info.get("channel") or "Unknown Artist"),
         duration=int(info.get("duration") or 0),
         webpage_url=url,
+        thumbnail=thumb,
     )
 
 
