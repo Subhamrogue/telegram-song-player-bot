@@ -445,6 +445,17 @@
           </button>
         </div>
 
+        <div id="player-error-box" class="card glass" hidden style="border-color:rgba(248,113,113,0.45);background:rgba(248,113,113,0.12);margin-bottom:12px;display:flex;align-items:center;justify-content:space-between;gap:10px">
+          <div style="min-width:0;flex:1">
+            <strong style="display:block;font-size:13px;color:#fecaca">Playback Notice</strong>
+            <span id="player-error-msg" style="font-size:12px;color:var(--muted);display:block;word-break:break-word"></span>
+          </div>
+          <div style="display:flex;gap:6px;flex-shrink:0">
+            <button id="player-retry-btn" type="button" class="btn-pill primary" style="padding:6px 10px;font-size:12px">Retry</button>
+            <button id="player-ext-btn" type="button" class="btn-pill glass" hidden style="padding:6px 10px;font-size:12px">Open Source</button>
+          </div>
+        </div>
+
         <div class="art-stage">
           <div class="art-glow" aria-hidden="true"></div>
           <img id="player-art" class="art-img" alt="Album artwork" />
@@ -624,6 +635,13 @@
           <div><strong>Clear Personal History</strong><div style="font-size:12px;color:var(--dim)">Remove playback &amp; search history</div></div>
           <button id="settings-clear-btn" type="button" class="btn-pill">Clear</button>
         </div>
+        <div class="card glass">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+            <strong>Player Build &amp; Diagnostics</strong>
+            <span id="build-tag" class="mono" style="font-size:11px;color:var(--tertiary)">v3.1-staging</span>
+          </div>
+          <pre id="diag-log-view" class="mono" style="margin:0;font-size:11px;color:var(--muted);white-space:pre-wrap;max-height:140px;overflow-y:auto">Ready.</pre>
+        </div>
       </section>
     </main>
 
@@ -724,6 +742,8 @@
         "<circle cx='200' cy='200' r='22' fill='#d2bbff'/></svg>"
       );
 
+      const APP_BUILD = "v3.1-staging";
+      const SILENT_WAV = "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
       const QUALITY_NAMES = { high: "Best Stream (M4A/MP3)", medium: "Standard (<=128 kbps)", low: "Data Saver (<=64 kbps)" };
       const audio = document.getElementById("audio");
       const shell = document.getElementById("app-shell");
@@ -752,6 +772,8 @@
         retryCount: 0,
         autoSkipCount: 0,
         manualPick: false,
+        audioUnlocked: false,
+        diagEntries: [],
         activeTab: "home",
         lastSavedPos: 0,
         auroraOn: localStorage.getItem("mbr_aurora") !== "0",
@@ -763,6 +785,52 @@
         document.documentElement.classList.toggle("reduced-motion", state.reducedMotion);
         document.getElementById("aurora-toggle-btn").textContent = state.auroraOn ? "ON" : "OFF";
         document.getElementById("motion-toggle-btn").textContent = state.reducedMotion ? "ON" : "OFF";
+      }
+
+      function logClientDiag(evt, detail = "", sendServer = false) {
+        const line = `${new Date().toISOString().slice(11, 19)} [${evt}] ${detail}`;
+        state.diagEntries.unshift(line);
+        if (state.diagEntries.length > 30) state.diagEntries.length = 30;
+        const box = document.getElementById("diag-log-view");
+        if (box) box.textContent = state.diagEntries.join("\n");
+        if (sendServer && initData) {
+          api("/api/me/diag-event", {
+            method: "POST",
+            body: { event: evt, track_id: state.currentTrack ? state.currentTrack.track_id : "", detail: String(detail).slice(0, 140), build: APP_BUILD },
+          }).catch(() => {});
+        }
+      }
+
+      window.addEventListener("error", (e) => { logClientDiag("js_error", e.message || "unknown", true); });
+
+      function unlockAudioOnGesture() {
+        if (state.audioUnlocked || !audio.paused) return;
+        try {
+          audio.src = SILENT_WAV;
+          const p = audio.play();
+          if (p && typeof p.then === "function") {
+            p.then(() => { audio.pause(); state.audioUnlocked = true; logClientDiag("gesture_unlock", "ok"); }).catch(() => {});
+          }
+        } catch (_) {}
+      }
+
+      function hidePlaybackError() {
+        const box = document.getElementById("player-error-box");
+        if (box) box.hidden = true;
+      }
+
+      function showPlaybackError(msg, track = state.currentTrack) {
+        const box = document.getElementById("player-error-box");
+        const msgEl = document.getElementById("player-error-msg");
+        const extBtn = document.getElementById("player-ext-btn");
+        if (box && msgEl) {
+          msgEl.textContent = msg;
+          box.hidden = false;
+          if (extBtn) {
+            const extUrl = track && (track.external_url || track.webpage_url);
+            extBtn.hidden = !(extUrl && extUrl.startsWith("http") && !extUrl.includes("audio-ssl.itunes.apple.com"));
+          }
+        }
       }
 
       function showToast(msg) {
@@ -847,8 +915,11 @@
         const row = document.createElement("div");
         const isCurrent = state.currentTrack && state.currentTrack.track_id === track.track_id;
         row.className = "track-row glass" + (isCurrent ? " active-track" : "");
+        row.style.touchAction = "manipulation";
         const main = document.createElement("div");
         main.className = "track-main";
+        main.setAttribute("role", "button");
+        main.tabIndex = 0;
         const img = document.createElement("img");
         img.className = "thumb";
         img.src = track.thumbnail || FALLBACK_ART;
@@ -857,21 +928,26 @@
         txt.className = "track-txt";
         const strong = document.createElement("strong");
         strong.textContent = track.title;
-        if ((track.webpage_url || "").includes("soundcloud.com")) {
+        if (track.source_badge) {
           const b = document.createElement("span");
           b.className = "badge-inst";
-          b.textContent = "Instant";
+          if (track.playback_type === "preview") b.style.background = "rgba(192,132,252,0.22)";
+          if (track.playback_type === "external") { b.style.background = "rgba(251,191,36,0.20)"; b.style.color = "#fde68a"; }
+          b.textContent = track.source_badge;
           strong.appendChild(b);
         }
         const span = document.createElement("span");
         span.textContent = track.artist + (track.duration ? " • " + fmt(track.duration) : "");
         txt.appendChild(strong); txt.appendChild(span);
         main.appendChild(img); main.appendChild(txt);
-        main.onclick = onMainClick;
+        main.onclick = (e) => { e.stopPropagation(); onMainClick(); };
+        main.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onMainClick(); } };
+        row.onclick = () => onMainClick();
         row.appendChild(main);
         if (actionsFrag) {
           const act = document.createElement("div");
           act.className = "row-actions";
+          act.onclick = (e) => e.stopPropagation();
           act.appendChild(actionsFrag);
           row.appendChild(act);
         }
@@ -931,7 +1007,7 @@
       function renderSearchResults() {
         const out = document.getElementById("search-results");
         out.innerHTML = "";
-        const items = state.lastSearchResults.filter(t => state.searchFilter === "all" || (t.webpage_url || "").includes("soundcloud.com"));
+        const items = state.lastSearchResults.filter(t => state.searchFilter === "all" || t.playback_type !== "external");
         if (!items.length && state.lastSearchResults.length) {
           out.innerHTML = `<div class="card glass" style="text-align:center;color:var(--muted)">No Instant Stream matches. Switch to All Results.</div>`;
           return;
@@ -948,9 +1024,10 @@
         applyTheme(state.prefs.theme);
         syncVisualFlags();
         const qLabel = QUALITY_NAMES[state.prefs.quality] || "Best Stream";
+        const badgeExtra = (state.currentTrack && state.currentTrack.source_badge) ? ` • ${state.currentTrack.source_badge}` : "";
         document.getElementById("autoplay-toggle-btn").textContent = state.prefs.autoplay ? "ON" : "OFF";
         document.getElementById("quality-label").textContent = qLabel;
-        document.getElementById("np-quality-badge").textContent = `${qLabel}`;
+        document.getElementById("np-quality-badge").textContent = `${qLabel}${badgeExtra}`;
         document.getElementById("desk-quality-note").textContent = `Active tier: ${qLabel}`;
         document.querySelectorAll(".qual-btn").forEach(b => b.classList.toggle("active", b.dataset.q === state.prefs.quality));
         document.getElementById("shuffle-btn").classList.toggle("active", state.prefs.shuffle);
@@ -1099,12 +1176,24 @@
           state.streamUrl = data.stream_url;
           if (changed && state.currentTrack) {
             state.retryCount = 0;
+            hidePlaybackError();
             audio.src = state.streamUrl;
+            audio.load();
             updateSlider(resumePos, state.currentTrack.duration || 0);
             updateMediaSession(state.currentTrack);
+            logClientDiag("stream_assigned", `${state.currentTrack.track_id} (${state.currentTrack.source_badge || ""})`);
             if (autoStart) {
-              headerStatus.textContent = "Loading...";
-              audio.play().catch(() => { headerStatus.textContent = "Tap Play"; });
+              headerStatus.textContent = "Buffering...";
+              const playPromise = audio.play();
+              if (playPromise && typeof playPromise.then === "function") {
+                playPromise.then(() => { state.audioUnlocked = true; }).catch((err) => {
+                  const errName = (err && err.name) || "PlayError";
+                  logClientDiag("play_rejected", `${errName}: ${(err && err.message) || ""}`, true);
+                  if (errName === "AbortError") return;
+                  headerStatus.textContent = "Tap Play";
+                  showPlaybackError("Tap Retry to start playback in this browser.", state.currentTrack);
+                });
+              }
             }
           }
         }
@@ -1175,23 +1264,46 @@
         finally { sk.hidden = true; }
       }
 
-      async function guardedPlaybackRequest(fn, openPlayer = true) {
+      async function guardedPlaybackRequest(fn, openPlayer = true, optimisticTrack = null) {
+        unlockAudioOnGesture();
         const seq = ++state.playSeq;
         if (state.activeAbort) state.activeAbort.abort();
         state.activeAbort = new AbortController();
-        headerStatus.textContent = "Loading...";
+        hidePlaybackError();
+        if (optimisticTrack && (!state.currentTrack || state.currentTrack.track_id !== optimisticTrack.track_id)) {
+          try { audio.pause(); audio.removeAttribute("src"); audio.load(); } catch (_) {}
+          state.streamUrl = "";
+          state.currentTrack = optimisticTrack;
+          renderAll();
+        }
+        headerStatus.textContent = "Resolving...";
+        if (openPlayer) switchTab("player");
         try {
           const data = await fn(state.activeAbort.signal);
           if (seq !== state.playSeq) return;
           applyStatePayload(data, true, 0);
-          if (openPlayer) switchTab("player");
+          setTimeout(() => {
+            if (seq === state.playSeq && (!state.queue || !state.queue.length)) {
+              api("/api/me/state").then(st => { if (seq === state.playSeq && st.session) { state.queue = st.session.queue || []; renderAll(); } }).catch(() => {});
+            }
+          }, 2200);
         } catch (err) {
-          if (err.name !== "AbortError") showToast(err.message);
+          if (err.name !== "AbortError") {
+            logClientDiag("api_play_error", err.message, true);
+            showToast(err.message);
+            showPlaybackError(err.message, optimisticTrack || state.currentTrack);
+          }
           headerStatus.textContent = audio.paused ? "Paused" : "Playing";
         }
       }
 
-      function playTrack(track) { haptic(); state.autoSkipCount = 0; state.manualPick = true; guardedPlaybackRequest((s) => api("/api/me/play", { method: "POST", body: { track }, signal: s })); }
+      function playTrack(track) {
+        haptic();
+        state.autoSkipCount = 0;
+        state.manualPick = true;
+        logClientDiag("tap_track", `${track.track_id} | ${track.title.slice(0, 40)}`);
+        guardedPlaybackRequest((s) => api("/api/me/play", { method: "POST", body: { track, defer_recommendations: true }, signal: s }), true, track);
+      }
       function playNext() { haptic(); state.autoSkipCount = 0; state.manualPick = false; guardedPlaybackRequest((s) => api("/api/me/next", { method: "POST", signal: s }), state.activeTab === "player"); }
       function playPrevious() { haptic(); state.autoSkipCount = 0; state.manualPick = false; guardedPlaybackRequest((s) => api("/api/me/previous", { method: "POST", signal: s }), state.activeTab === "player"); }
       function playQueueIndex(idx) { haptic(); state.autoSkipCount = 0; state.manualPick = true; guardedPlaybackRequest((s) => api("/api/me/queue/play-index", { method: "POST", body: { index: idx }, signal: s })); }
@@ -1276,7 +1388,27 @@
       document.getElementById("continue-play-btn").onclick = () => { switchTab("player"); if (state.streamUrl) audio.play().catch(() => {}); };
       document.getElementById("continue-row").onclick = () => switchTab("player");
 
-      const togglePlay = () => { haptic(); if (!state.currentTrack) return; if (audio.paused) audio.play().catch(() => {}); else audio.pause(); };
+      document.getElementById("player-retry-btn").onclick = () => {
+        if (!state.currentTrack) return;
+        playTrack(state.currentTrack);
+      };
+      document.getElementById("player-ext-btn").onclick = () => {
+        const extUrl = state.currentTrack && (state.currentTrack.external_url || state.currentTrack.webpage_url);
+        if (!extUrl) return;
+        if (tg && typeof tg.openLink === "function") tg.openLink(extUrl);
+        else window.open(extUrl, "_blank", "noopener");
+      };
+      const togglePlay = () => {
+        haptic();
+        unlockAudioOnGesture();
+        if (!state.currentTrack) return;
+        hidePlaybackError();
+        if (audio.paused) {
+          audio.play().catch((err) => showPlaybackError((err && err.message) || "Tap Retry to start playback."));
+        } else {
+          audio.pause();
+        }
+      };
       document.getElementById("play-btn").onclick = togglePlay;
       document.getElementById("mini-play-btn").onclick = togglePlay;
       document.getElementById("desk-play-btn").onclick = togglePlay;
@@ -1343,12 +1475,17 @@
       document.getElementById("clear-history-btn").onclick = clearAllHistory;
       document.getElementById("settings-clear-btn").onclick = clearAllHistory;
 
+      audio.addEventListener("loadstart", () => { if (state.streamUrl && state.streamUrl !== SILENT_WAV) logClientDiag("audio_loadstart"); });
+      audio.addEventListener("loadedmetadata", () => { logClientDiag("audio_meta", `dur=${Math.round(audio.duration || 0)}s`); });
+      audio.addEventListener("waiting", () => { if (state.currentTrack) headerStatus.textContent = "Buffering..."; });
+      audio.addEventListener("stalled", () => { logClientDiag("audio_stalled", state.currentTrack ? state.currentTrack.track_id : "", true); });
       audio.addEventListener("play", () => {
+        hidePlaybackError();
         shell.classList.remove("paused");
         ["play-icon", "mini-play-icon", "desk-play-icon"].forEach(id => { document.getElementById(id).textContent = "pause"; });
         headerStatus.textContent = "Playing";
       });
-      audio.addEventListener("playing", () => { state.autoSkipCount = 0; state.manualPick = false; });
+      audio.addEventListener("playing", () => { state.autoSkipCount = 0; state.manualPick = false; hidePlaybackError(); logClientDiag("audio_playing", state.currentTrack ? state.currentTrack.track_id : ""); });
       audio.addEventListener("pause", () => {
         shell.classList.add("paused");
         ["play-icon", "mini-play-icon", "desk-play-icon"].forEach(id => { document.getElementById(id).textContent = "play_arrow"; });
@@ -1367,12 +1504,24 @@
         else if (state.prefs.autoplay || state.queue.length > 0 || state.prefs.repeat_mode === "all") playNext();
       });
       audio.addEventListener("error", async () => {
-        if (!state.currentTrack) return;
-        if (state.retryCount < 1) {
+        if (!state.currentTrack || audio.getAttribute("src") === SILENT_WAV) return;
+        const mErr = audio.error ? `MediaError(${audio.error.code})` : "StreamError";
+        logClientDiag("audio_error", `${mErr} retry=${state.retryCount}`, true);
+        let errDetail = "Track stream unavailable on server.";
+        if (state.streamUrl) {
+          try {
+            const probe = await fetch(state.streamUrl, { method: "GET", headers: { Range: "bytes=0-1" } });
+            if (!probe.ok) {
+              const j = await probe.json().catch(() => ({}));
+              if (j.error) errDetail = j.error;
+            }
+          } catch (_) {}
+        }
+        if (state.retryCount < 1 && !errDetail.includes("authentication")) {
           state.retryCount += 1; showToast("Refreshing audio stream...");
           try {
             const refreshed = await api("/api/me/state?refresh_stream=1");
-            if (refreshed.stream_url) { state.streamUrl = refreshed.stream_url; audio.src = state.streamUrl; audio.play().catch(() => {}); return; }
+            if (refreshed.stream_url) { state.streamUrl = refreshed.stream_url; audio.src = state.streamUrl; audio.load(); audio.play().catch(() => {}); return; }
           } catch (_) {}
         }
         if (!state.manualPick && state.queue.length > 0 && state.autoSkipCount < 2) {
@@ -1381,7 +1530,8 @@
           return;
         }
         headerStatus.textContent = "Unavailable";
-        showToast("Track unavailable (no verified stream) — try another result");
+        showToast(errDetail);
+        showPlaybackError(errDetail, state.currentTrack);
       });
 
       bootstrap();

@@ -1,14 +1,20 @@
-"""Music search, LRU-cached audio fetching, and dynamic recommendation engine."""
+"""Verified multi-source music search, provider-isolated caching, and recommendation engine."""
 
 from __future__ import annotations
 
 import asyncio
 import base64
 import hashlib
+import json
+import logging
 import os
 import re
 import tempfile
 import time
+import urllib.parse
+import urllib.request
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -17,6 +23,11 @@ import yt_dlp
 
 from security import validate_public_url
 from storage import TrackRecord
+
+logger = logging.getLogger(__name__)
+
+CACHE_VERSION = "v3"
+ITUNES_AUDIO_HOSTS = ("audio-ssl.itunes.apple.com", "audio.itunes.apple.com")
 
 NOISE_KEYWORDS = (
     "interview",
@@ -53,12 +64,40 @@ LABEL_CHANNELS = (
     "topic",
 )
 
-MODIFIER_WORDS = ("slowed", "reverb", "8d", "lofi", "nightcore", "remix", "cover", "mashup", "sped up", "instrumental")
+MODIFIER_WORDS = (
+    "slowed",
+    "reverb",
+    "8d",
+    "lofi",
+    "lo-fi",
+    "nightcore",
+    "remix",
+    "cover",
+    "mashup",
+    "sped up",
+    "instrumental",
+    "remake",
+    "karaoke",
+    "loop",
+    "looped",
+    "10 minutes",
+    "qawwali",
+    "jukebox",
+    "status",
+)
+
+NOISE_WORDS_RE = re.compile(
+    r"\b(official|video|audio|lyrics?|full\s*song|hd|4k|8k|mv|new\s*hindi\s*song|hindi\s*song|punjabi\s*song|"
+    r"telugu\s*song|bengali\s*song|latest|song|original|hitsong|hindisong|viralsong|growth|10\s*minutes?|"
+    r"looped?|loop|best\s*part|from|movie|20\d\d)\b",
+    flags=re.I,
+)
+EXTRA_SEARCH_NOISE = NOISE_KEYWORDS + ("loop", "looped", "10 minutes", "best part", "qawwali", "jukebox", "mashup")
 
 QUALITY_FORMATS = {
-    "high": "bestaudio[ext=m4a]/bestaudio/best",
-    "medium": "bestaudio[abr<=128][ext=m4a]/bestaudio[abr<=128]/bestaudio[ext=m4a]/bestaudio",
-    "low": "bestaudio[abr<=64]/worstaudio/bestaudio",
+    "high": "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio/best",
+    "medium": "bestaudio[ext=m4a][abr<=128]/bestaudio[ext=mp3][abr<=128]/bestaudio[abr<=128]/bestaudio[ext=m4a]/bestaudio",
+    "low": "bestaudio[ext=m4a][abr<=64]/bestaudio[abr<=64]/worstaudio/bestaudio",
 }
 
 
@@ -67,9 +106,11 @@ def _is_url(value: str) -> bool:
     return parsed.scheme in ("http", "https") and bool(parsed.netloc)
 
 
-def _make_track_id(url: str, title: str) -> str:
-    raw = (url or title).encode("utf-8", errors="ignore")
-    return hashlib.sha1(raw).hexdigest()[:12]
+def _clean_tokens(text: str) -> list[str]:
+    cleaned = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", text or "")
+    cleaned = NOISE_WORDS_RE.sub(" ", cleaned)
+    cleaned = re.sub(r"[^a-zA-Z0-9\s]+", " ", cleaned).lower()
+    return [w for w in cleaned.split() if len(w) >= 2]
 
 
 def _normalize_title(title: str) -> str:
@@ -78,28 +119,97 @@ def _normalize_title(title: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", cleaned).strip()
 
 
-NOISE_WORDS_RE = re.compile(
-    r"\b(official|video|audio|lyrics?|full\s*song|hd|4k|8k|mv|new\s*hindi\s*song|hindi\s*song|punjabi\s*song|"
-    r"latest|song|original|hitsong|hindisong|viralsong|growth|10\s*minutes?|looped?|loop|best\s*part|20\d\d)\b",
-    flags=re.I,
-)
-EXTRA_SEARCH_NOISE = NOISE_KEYWORDS + ("loop", "looped", "10 minutes", "best part", "qawwali", "jukebox", "mashup")
+def extract_youtube_id(url: str) -> str | None:
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if "youtu.be" in host:
+        vid = parsed.path.lstrip("/").split("/")[0]
+        return vid if len(vid) == 11 else None
+    if "youtube.com" in host:
+        if parsed.path == "/watch":
+            vid = parse_qs(parsed.query).get("v", [""])[0]
+            return vid if len(vid) == 11 else None
+        for prefix in ("/shorts/", "/embed/"):
+            if parsed.path.startswith(prefix):
+                vid = parsed.path[len(prefix) :].split("/")[0]
+                return vid if len(vid) == 11 else None
+    return None
 
 
-def _clean_tokens(text: str) -> list[str]:
-    cleaned = NOISE_WORDS_RE.sub(" ", text or "")
-    cleaned = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", cleaned)
-    cleaned = re.sub(r"[^a-zA-Z0-9\s]+", " ", cleaned).lower()
-    return [w for w in cleaned.split() if len(w) >= 2]
+def _make_provider_track_id(provider: str, provider_id: str, url: str, title: str) -> str:
+    clean_pid = re.sub(r"[^a-zA-Z0-9_-]", "", str(provider_id or ""))
+    if provider == "youtube":
+        vid = extract_youtube_id(url) or clean_pid
+        if vid:
+            return f"yt_{vid}"
+    elif provider == "itunes" and clean_pid:
+        return f"it_{clean_pid}"
+    elif provider == "soundcloud" and clean_pid:
+        return f"sc_{clean_pid}"
+    raw = f"{provider}:{url or title}".encode("utf-8", errors="ignore")
+    prefix = {"youtube": "yt", "itunes": "it", "soundcloud": "sc"}.get(provider, "tr")
+    return f"{prefix}_{hashlib.sha1(raw).hexdigest()[:12]}"
+
+
+def _infer_provider(url: str, track_id: str = "") -> str:
+    low_u = (url or "").lower()
+    if track_id.startswith("it_") or any(h in low_u for h in ITUNES_AUDIO_HOSTS) or "apple.com" in low_u:
+        return "itunes"
+    if track_id.startswith("sc_") or "soundcloud.com" in low_u:
+        return "soundcloud"
+    if track_id.startswith("yt_") or extract_youtube_id(url) or "youtube.com" in low_u or "youtu.be" in low_u:
+        return "youtube"
+    return "unknown"
+
+
+def _infer_provider_id(track: TrackRecord) -> str:
+    prov = _infer_provider(track.webpage_url, track.track_id)
+    if "_" in track.track_id:
+        return track.track_id.split("_", 1)[1]
+    if prov == "youtube":
+        return extract_youtube_id(track.webpage_url) or track.track_id
+    return track.track_id
+
+
+def enrich_track_dict(track: TrackRecord) -> dict[str, Any]:
+    """Attach runtime source identity, playback type, and external link metadata without altering DB schema."""
+    d = track.to_dict()
+    provider = _infer_provider(track.webpage_url, track.track_id)
+    provider_id = _infer_provider_id(track)
+    yt_ready = _has_yt_cookies()
+    if provider == "itunes":
+        playback_type = "preview"
+        source_badge = "30s Official Preview"
+        external_url = f"https://music.apple.com/song/{provider_id}" if provider_id.isdigit() else track.webpage_url
+    elif provider == "soundcloud":
+        playback_type = "full"
+        source_badge = "Full • Verified"
+        external_url = track.webpage_url
+    elif provider == "youtube":
+        playback_type = "full" if yt_ready else "external"
+        source_badge = "Full • YouTube" if yt_ready else "YouTube • Ext"
+        external_url = track.webpage_url
+    else:
+        playback_type = "full"
+        source_badge = "Stream"
+        external_url = track.webpage_url
+    d.update(
+        {
+            "provider": provider,
+            "provider_id": provider_id,
+            "playback_type": playback_type,
+            "source_badge": source_badge,
+            "external_url": external_url,
+        }
+    )
+    return d
 
 
 def extract_clean_song_queries(title: str, artist: str = "") -> list[str]:
-    """Extract progressive short queries from noisy YouTube titles for fallback search."""
+    """Extract progressive short queries from noisy YouTube titles."""
     parts = [p.strip() for p in re.split(r"[|:\-–—•/]", title) if p.strip()]
     generic_heads = {"full audio", "full song", "official", "official video", "official audio", "lyric", "lyrics", "song"}
-    head_idx = 0
-    if parts and parts[0].lower() in generic_heads and len(parts) > 1:
-        head_idx = 1
+    head_idx = 1 if parts and parts[0].lower() in generic_heads and len(parts) > 1 else 0
     head_raw = parts[head_idx] if parts else title
 
     head = re.sub(r"\([^)]*\)|\[[^\]]*\]", "", head_raw)
@@ -144,28 +254,12 @@ def extract_clean_song_queries(title: str, artist: str = "") -> list[str]:
     return queries
 
 
-def extract_youtube_id(url: str) -> str | None:
-    parsed = urlparse(url)
-    host = (parsed.hostname or "").lower()
-    if "youtu.be" in host:
-        vid = parsed.path.lstrip("/").split("/")[0]
-        return vid if len(vid) == 11 else None
-    if "youtube.com" in host:
-        if parsed.path == "/watch":
-            vid = parse_qs(parsed.query).get("v", [""])[0]
-            return vid if len(vid) == 11 else None
-        for prefix in ("/shorts/", "/embed/"):
-            if parsed.path.startswith(prefix):
-                vid = parsed.path[len(prefix) :].split("/")[0]
-                return vid if len(vid) == 11 else None
-    return None
-
-
-def _to_track(info: dict[str, Any]) -> TrackRecord:
+def _to_track(info: dict[str, Any], *, provider_hint: str = "") -> TrackRecord:
     title = str(info.get("title") or "Unknown Title").strip()
     url = str(info.get("webpage_url") or info.get("url") or "").strip()
     if url and not url.startswith("http") and len(url) == 11:
         url = f"https://www.youtube.com/watch?v={url}"
+    provider = provider_hint or _infer_provider(url)
     thumbs = info.get("thumbnails") or []
     thumb = str(
         info.get("thumbnail")
@@ -180,8 +274,9 @@ def _to_track(info: dict[str, Any]) -> TrackRecord:
     release_year = str(info.get("release_year") or (release_date[:4] if len(release_date) >= 4 else ""))
     categories = info.get("categories") or []
     genre = str(info.get("genre") or (categories[0] if categories else "") or "")
+    raw_pid = str(info.get("id") or "")
     return TrackRecord(
-        track_id=_make_track_id(url, title),
+        track_id=_make_provider_track_id(provider, raw_pid, url, title),
         title=title,
         artist=str(info.get("artist") or info.get("uploader") or info.get("channel") or "Unknown Artist").strip(),
         album=str(info.get("album") or "").strip(),
@@ -242,8 +337,59 @@ def _base_ydl_opts(use_yt_alt_clients: bool = False, *, fast: bool = False) -> d
     return opts
 
 
+def _search_itunes_sync(query: str, limit: int = 6) -> list[tuple[TrackRecord, int]]:
+    """Query Apple iTunes Search API for canonical track metadata, official duration, and 30s M4A previews."""
+    out: list[tuple[TrackRecord, int]] = []
+    seen_ids: set[str] = set()
+    for country in ("IN", "US"):
+        if out:
+            break
+        url = (
+            f"https://itunes.apple.com/search?media=music&entity=song"
+            f"&limit={max(4, min(limit, 12))}&country={country}&term={urllib.parse.quote(query)}"
+        )
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "MusicByRelax/3.1"})
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+        except Exception:
+            continue
+
+        for item in payload.get("results") or []:
+            tid = item.get("trackId")
+            preview_url = str(item.get("previewUrl") or "").strip()
+            title = str(item.get("trackName") or "").strip()
+            artist = str(item.get("artistName") or "Unknown Artist").strip()
+            if not tid or not preview_url or not title:
+                continue
+            try:
+                safe_preview = validate_public_url(preview_url)
+            except ValueError:
+                continue
+            canonical_dur = int(round(float(item.get("trackTimeMillis") or 0) / 1000.0))
+            art = str(item.get("artworkUrl100") or item.get("artworkUrl60") or "")
+            if "100x100bb" in art:
+                art = art.replace("100x100bb", "600x600bb")
+            rel = str(item.get("releaseDate") or "")
+            trk = TrackRecord(
+                track_id=f"it_{tid}",
+                title=title,
+                artist=artist,
+                album=str(item.get("collectionName") or "").strip(),
+                duration=30,  # Truthful duration of the playable preview stream
+                webpage_url=safe_preview,
+                thumbnail=art,
+                genre=str(item.get("primaryGenreName") or "").strip(),
+                release_year=rel[:4] if len(rel) >= 4 else "",
+            )
+            if trk.track_id not in seen_ids:
+                seen_ids.add(trk.track_id)
+                out.append((trk, canonical_dur))
+    return out[:limit]
+
+
 class MusicService:
-    """Handles cached search, LRU-bounded audio caching, and dynamic song recommendations."""
+    """Handles verified search, provider-isolated audio caching, and dynamic recommendations."""
 
     def __init__(
         self,
@@ -260,10 +406,27 @@ class MusicService:
         self._stream_cache: dict[tuple[str, str], tuple[str, float]] = {}
         self._download_locks: dict[str, asyncio.Lock] = {}
         self._failed_downloads: dict[str, float] = {}
+        self.diag_logs: deque[dict[str, Any]] = deque(maxlen=60)
         self.api_calls: int = 0
         self.cache_hits: int = 0
         self.enable_youtube: bool = True
         self.enable_soundcloud: bool = True
+
+    def record_diag(self, event: dict[str, Any]) -> None:
+        entry = {"ts": int(time.time()), **event}
+        self.diag_logs.appendleft(entry)
+        logger.info("[PLAYBACK_DIAG] %s", json.dumps(entry, ensure_ascii=False))
+
+    def purge_legacy_cache(self) -> int:
+        """Delete stale un-versioned audio files from pre-v3 cache without touching database records."""
+        if not self.download_dir.exists():
+            return 0
+        removed = 0
+        for entry in self.download_dir.iterdir():
+            if entry.is_file() and f"_{CACHE_VERSION}." not in entry.name:
+                entry.unlink(missing_ok=True)
+                removed += 1
+        return removed
 
     async def search_tracks(self, query: str, limit: int = 8) -> list[TrackRecord]:
         cleaned = query.strip()
@@ -279,6 +442,7 @@ class MusicService:
             self.cache_hits += 1
             return list(cached[1])
 
+        t0 = time.monotonic()
         results = await asyncio.wait_for(
             asyncio.to_thread(self._sync_search, cleaned, limit),
             timeout=25.0,
@@ -286,12 +450,96 @@ class MusicService:
         if len(self._search_cache) > 256:
             self._search_cache.clear()
         self._search_cache[key] = (now, results)
+        self.record_diag(
+            {
+                "stage": "search",
+                "query": cleaned[:80],
+                "count": len(results),
+                "top_id": results[0].track_id if results else None,
+                "elapsed_ms": int((time.monotonic() - t0) * 1000),
+            }
+        )
         return list(results)
+
+    def _verify_sc_candidate(
+        self,
+        sc_track: TrackRecord,
+        query: str,
+        canonical_refs: list[tuple[TrackRecord, int]],
+    ) -> tuple[bool, float, str]:
+        """Strictly verify whether a SoundCloud upload matches the query & canonical recording."""
+        q_low = query.lower()
+        q_tokens = _clean_tokens(query)
+        sc_title_low = sc_track.title.lower()
+        sc_title_tokens = _clean_tokens(sc_track.title)
+        sc_artist_tokens = _clean_tokens(sc_track.artist)
+        sc_hay = set(sc_title_tokens) | set(sc_artist_tokens)
+
+        if not sc_title_tokens or (sc_track.duration and sc_track.duration < 45):
+            return False, -99.0, "preview_or_empty"
+        if sc_track.duration and sc_track.duration > self.max_duration_sec:
+            return False, -99.0, "exceeds_max_duration"
+
+        # Reject unsolicited remakes, covers, karaoke, slowed, loops, qawwalis, etc.
+        if any(w in sc_title_low and w not in q_low for w in MODIFIER_WORDS):
+            return False, -99.0, "unsolicited_modifier"
+
+        # Check match against canonical iTunes recording if available
+        best_canon: tuple[TrackRecord, int] | None = None
+        best_canon_overlap = 0.0
+        for ref_trk, ref_dur in canonical_refs:
+            ref_title_set = set(_clean_tokens(ref_trk.title))
+            if not ref_title_set:
+                continue
+            ov = sum(1 for w in ref_title_set if w in set(sc_title_tokens)) / len(ref_title_set)
+            if ov > best_canon_overlap:
+                best_canon_overlap = ov
+                best_canon = (ref_trk, ref_dur)
+
+        if best_canon and best_canon_overlap >= 0.75:
+            ref_trk, ref_dur = best_canon
+            ref_title_set = set(_clean_tokens(ref_trk.title))
+            ref_artist_set = set(_clean_tokens(ref_trk.artist))
+            allowed = ref_title_set | ref_artist_set
+
+            # Guard 1: Title precision — reject "Sajna - Lofi ... Bojhena Shey Bojhena" or "Mat Pooch ... Karta Hoon"
+            prec = sum(1 for w in sc_title_tokens if w in allowed) / max(1, len(sc_title_tokens))
+            if prec < 0.65:
+                return False, -99.0, f"title_precision_low:{prec:.2f}"
+
+            # Guard 2: Canonical recording duration check (eliminates 762s loops, 159s remakes, 499s wrong songs)
+            if ref_dur > 0 and sc_track.duration > 0:
+                max_diff = max(22, int(ref_dur * 0.16))
+                if abs(sc_track.duration - ref_dur) > max_diff:
+                    return False, -99.0, f"duration_mismatch:{sc_track.duration}vs{ref_dur}"
+
+            artist_hit = sum(1 for w in ref_artist_set if w in sc_hay)
+            # If short <=2-word common title and neither artist token matches anywhere, reject wrong artist collision
+            if len(ref_title_set) <= 2 and ref_artist_set and artist_hit == 0 and prec < 0.85:
+                return False, -99.0, "artist_mismatch_short_title"
+
+            score = 10.0 + prec * 3.0 + min(2.0, artist_hit * 1.0)
+            return True, score, "verified_canonical_match"
+
+        # Fallback: no matching canonical iTunes entry (e.g. SoundCloud indie upload) — match query strictly
+        if not q_tokens:
+            return False, -99.0, "empty_tokens"
+        recall = sum(1 for w in q_tokens if w in sc_hay) / len(q_tokens)
+        prec = sum(1 for w in sc_title_tokens if w in set(q_tokens)) / max(1, len(sc_title_tokens))
+        min_prec = 0.78 if len(q_tokens) <= 2 else 0.65
+        if recall < 0.75 or prec < min_prec:
+            return False, -99.0, f"query_mismatch:r={recall:.2f},p={prec:.2f}"
+        # Also verify duration against any reference passed when title overlaps
+        for ref_trk, ref_dur in canonical_refs:
+            if ref_dur > 0 and sc_track.duration > 0 and sum(1 for w in q_tokens if w in sc_hay) >= 1:
+                if abs(sc_track.duration - ref_dur) > max(22, int(ref_dur * 0.16)):
+                    return False, -99.0, f"fallback_duration_mismatch:{sc_track.duration}vs{ref_dur}"
+        return True, 5.5 + recall * 2.0 + prec * 2.0, "verified_query_match"
 
     def _sync_search(self, query: str, limit: int) -> list[TrackRecord]:
         self.api_calls += 1
         ydl_opts = {
-            **_base_ydl_opts(),
+            **_base_ydl_opts(fast=True),
             "extract_flat": True,
             "skip_download": True,
         }
@@ -316,65 +564,106 @@ class MusicService:
             return out[:limit]
 
         q_low = query.lower()
-        sc_tracks: list[TrackRecord] = []
-        yt_tracks: list[TrackRecord] = []
+        q_tokens = _clean_tokens(query)
+        itunes_hits: list[tuple[TrackRecord, int]] = []
+        sc_raw: list[TrackRecord] = []
+        yt_raw: list[TrackRecord] = []
 
-        # Search enabled audio sources; skip 30s Go+ SoundCloud previews.
-        search_targets: list[tuple[str, list[TrackRecord]]] = []
-        if self.enable_soundcloud:
-            search_targets.append((f"scsearch{limit}:{query}", sc_tracks))
-        if self.enable_youtube:
-            search_targets.append((f"ytsearch{limit}:{query}", yt_tracks))
+        def _fetch_itunes() -> list[tuple[TrackRecord, int]]:
+            return _search_itunes_sync(query, limit=6)
 
-        for source_prefix, bucket in search_targets:
+        def _fetch_sc() -> list[TrackRecord]:
+            if not self.enable_soundcloud:
+                return []
+            res: list[TrackRecord] = []
             try:
                 with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                    data = ydl.extract_info(source_prefix, download=False)
+                    data = ydl.extract_info(f"scsearch8:{query}", download=False)
                 for entry in (data or {}).get("entries") or []:
-                    if not entry:
-                        continue
-                    t = _to_track(entry)
-                    if not t.webpage_url:
-                        continue
-                    if "soundcloud.com" in t.webpage_url.lower() and t.duration and t.duration < 45:
-                        continue
-                    bucket.append(t)
+                    if entry:
+                        t = _to_track(entry, provider_hint="soundcloud")
+                        if t.webpage_url:
+                            res.append(t)
             except Exception:
                 pass
+            return res
 
-        def _search_relevance(t: TrackRecord, is_sc: bool) -> float:
-            q_tokens = _clean_tokens(query)
-            hay_tokens = set(_clean_tokens(f"{t.title} {t.artist}"))
-            title_tokens = _clean_tokens(t.title)
-            matched = sum(1 for w in q_tokens if w in hay_tokens)
-            recall = matched / max(1, len(q_tokens))
-            precision = sum(1 for w in title_tokens if w in q_tokens) / max(1, len(title_tokens))
-            score = recall * 6.0 + precision * 2.5
-            tl = t.title.lower()
+        def _fetch_yt() -> list[TrackRecord]:
+            if not self.enable_youtube:
+                return []
+            res: list[TrackRecord] = []
+            try:
+                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                    data = ydl.extract_info(f"ytsearch{min(6, limit)}:{query}", download=False)
+                for entry in (data or {}).get("entries") or []:
+                    if entry:
+                        t = _to_track(entry, provider_hint="youtube")
+                        if t.webpage_url:
+                            res.append(t)
+            except Exception:
+                pass
+            return res
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            f_it = pool.submit(_fetch_itunes)
+            f_sc = pool.submit(_fetch_sc)
+            f_yt = pool.submit(_fetch_yt)
+            itunes_hits = f_it.result()
+            sc_raw = f_sc.result()
+            yt_raw = f_yt.result()
+
+        # Filter iTunes canonical references that genuinely match the query
+        q_set = set(q_tokens)
+        matching_canon: list[tuple[TrackRecord, int]] = []
+        for trk, cdur in itunes_hits:
+            hay = set(_clean_tokens(f"{trk.title} {trk.artist}"))
+            if not q_set or sum(1 for w in q_set if w in hay) >= max(1, int(len(q_set) * 0.5 + 0.5)):
+                matching_canon.append((trk, cdur))
+
+        ranked: list[tuple[float, TrackRecord]] = []
+        seen_ids: set[str] = set()
+
+        # 1. Verified SoundCloud Full Tracks
+        for sc in sc_raw:
+            ok, sc_score, _reason = self._verify_sc_candidate(sc, query, matching_canon or itunes_hits)
+            if ok and sc.track_id not in seen_ids:
+                seen_ids.add(sc.track_id)
+                ranked.append((sc_score, sc))
+
+        # 2. Official Verified iTunes 30s Previews (always exact song, artist, artwork & audio)
+        for trk, _cdur in matching_canon or itunes_hits[:2]:
+            hay = set(_clean_tokens(f"{trk.title} {trk.artist}"))
+            recall = sum(1 for w in q_tokens if w in hay) / max(1, len(q_tokens))
+            prec = sum(1 for w in _clean_tokens(trk.title) if w in q_set) / max(1, len(_clean_tokens(trk.title)))
+            if trk.track_id not in seen_ids:
+                seen_ids.add(trk.track_id)
+                # Rank above unplayable external YT when cookies aren't present, just behind verified full SC tracks
+                ranked.append((8.5 + recall * 2.0 + prec, trk))
+
+        # 3. YouTube tracks (top-ranked if cookies configured, otherwise lower as External/YouTube)
+        yt_ready = _has_yt_cookies()
+        for yt in yt_raw:
+            if yt.track_id in seen_ids:
+                continue
+            seen_ids.add(yt.track_id)
+            hay = set(_clean_tokens(f"{yt.title} {yt.artist}"))
+            recall = sum(1 for w in q_tokens if w in hay) / max(1, len(q_tokens))
+            prec = sum(1 for w in _clean_tokens(yt.title) if w in q_set) / max(1, len(_clean_tokens(yt.title)))
+            base = 11.0 if yt_ready else 2.0
+            score = base + recall * 3.0 + prec
+            tl = yt.title.lower()
             for nw in EXTRA_SEARCH_NOISE + MODIFIER_WORDS:
                 if nw in tl and nw not in q_low:
                     score -= 3.0
-            if t.duration and (t.duration < 45 or t.duration > self.max_duration_sec):
+            if yt.duration and (yt.duration < 45 or yt.duration > self.max_duration_sec):
                 score -= 2.5
-            if is_sc and not _has_yt_cookies() and recall >= 0.65:
-                score += 0.6
-            return score
+            ranked.append((score, yt))
 
-        ranked_pool: list[tuple[float, TrackRecord]] = []
-        seen_ids: set[str] = set()
-        for t in sc_tracks:
-            if t.track_id not in seen_ids:
-                seen_ids.add(t.track_id)
-                ranked_pool.append((_search_relevance(t, is_sc=True), t))
-        for t in yt_tracks:
-            if t.track_id not in seen_ids:
-                seen_ids.add(t.track_id)
-                ranked_pool.append((_search_relevance(t, is_sc=False), t))
-        ranked_pool.sort(key=lambda item: item[0], reverse=True)
-        return [t for _, t in ranked_pool[:limit]]
+        ranked.sort(key=lambda pair: pair[0], reverse=True)
+        return [t for _, t in ranked[:limit]]
 
     async def resolve_stream_url(self, track: TrackRecord, quality: str = "high") -> str:
-        """Resolve and cache a direct audio stream URL with automatic expiry parsing."""
+        """Resolve and cache a direct audio stream URL ONLY from the track's own provider URL."""
         fmt_key = quality if quality in QUALITY_FORMATS else "high"
         cache_key = (track.track_id, fmt_key)
         now = time.time()
@@ -383,9 +672,14 @@ class MusicService:
             self.cache_hits += 1
             return cached[0]
 
+        if _infer_provider(track.webpage_url, track.track_id) == "itunes":
+            safe = validate_public_url(track.webpage_url)
+            self._stream_cache[cache_key] = (safe, now + 3600.0)
+            return safe
+
         url, expires_at = await asyncio.wait_for(
             asyncio.to_thread(self._sync_resolve_stream, track.webpage_url, fmt_key),
-            timeout=25.0,
+            timeout=20.0,
         )
         self._stream_cache[cache_key] = (url, expires_at)
         return url
@@ -397,7 +691,7 @@ class MusicService:
     def _sync_resolve_stream(self, webpage_url: str, quality: str) -> tuple[str, float]:
         self.api_calls += 1
         opts = {
-            **_base_ydl_opts(),
+            **_base_ydl_opts(fast=True),
             "noplaylist": True,
             "format": QUALITY_FORMATS.get(quality, QUALITY_FORMATS["high"]),
             "skip_download": True,
@@ -411,193 +705,246 @@ class MusicService:
         expires_at = float(exp_raw) if exp_raw.isdigit() else time.time() + 3600.0
         return stream_url, expires_at
 
-    async def ensure_downloaded(self, track: TrackRecord, quality: str = "high") -> Path:
-        """Download audio into LRU-bounded local cache for reliable seeking & Telegram sending."""
+    async def ensure_downloaded_with_meta(self, track: TrackRecord, quality: str = "high") -> tuple[Path, bool]:
+        """Download verified provider audio into versioned LRU cache. Returns (path, cache_hit)."""
         fmt_key = quality if quality in QUALITY_FORMATS else "high"
         fail_key = f"{track.track_id}:{fmt_key}"
         lock = self._download_locks.setdefault(fail_key, asyncio.Lock())
         async with lock:
             existing = self._find_cached_file(track.track_id, fmt_key)
-            if existing and existing.exists():
+            if existing and existing.exists() and existing.stat().st_size > 1024:
                 existing.touch()
                 self.cache_hits += 1
-                return existing
+                self.record_diag(
+                    {
+                        "stage": "cache_hit",
+                        "track_id": track.track_id,
+                        "provider": _infer_provider(track.webpage_url, track.track_id),
+                        "expected_title": track.title[:60],
+                        "cache_key": existing.name,
+                        "cache_hit": True,
+                    }
+                )
+                return existing, True
 
             failed_until = self._failed_downloads.get(fail_key, 0.0)
             if failed_until > time.monotonic():
                 raise RuntimeError("Track stream temporarily unavailable.")
 
+            t0 = time.monotonic()
             try:
                 filepath = await asyncio.wait_for(
                     asyncio.to_thread(self._sync_download, track, fmt_key),
                     timeout=26.0,
                 )
-            except Exception:
+            except Exception as exc:
                 self._failed_downloads[fail_key] = time.monotonic() + 180.0
+                self.record_diag(
+                    {
+                        "stage": "download_failed",
+                        "track_id": track.track_id,
+                        "provider": _infer_provider(track.webpage_url, track.track_id),
+                        "expected_title": track.title[:60],
+                        "expected_dur": track.duration,
+                        "error": f"{type(exc).__name__}: {str(exc)[:140]}",
+                        "elapsed_ms": int((time.monotonic() - t0) * 1000),
+                    }
+                )
                 raise
             self._failed_downloads.pop(fail_key, None)
             self._evict_lru_cache()
-            return filepath
+            return filepath, False
+
+    async def ensure_downloaded(self, track: TrackRecord, quality: str = "high") -> Path:
+        """Download audio into LRU-bounded local cache for reliable seeking & Telegram sending."""
+        path, _ = await self.ensure_downloaded_with_meta(track, quality)
+        return path
 
     def _find_cached_file(self, track_id: str, quality: str) -> Path | None:
         if not self.download_dir.exists():
             return None
-        prefix = f"{track_id}_{quality}."
+        prefix = f"{track_id}_{quality}_{CACHE_VERSION}."
         for entry in self.download_dir.iterdir():
             if entry.is_file() and entry.name.startswith(prefix):
                 return entry
         return None
 
     def _pick_soundcloud_candidates(self, track: TrackRecord, max_results: int = 2) -> list[str]:
+        """Diagnostic/verification helper using strict canonical scoring (never used to overwrite another track_id)."""
         queries = extract_clean_song_queries(track.title, track.artist)
         if not queries:
             return []
-        opts = {
-            **_base_ydl_opts(fast=True),
-            "extract_flat": True,
-            "skip_download": True,
-        }
-        seed_lower = track.title.lower()
-        artist = track.artist if track.artist != "Unknown Artist" else ""
-        artist_is_label = any(lbl in artist.lower() for lbl in LABEL_CHANNELS)
-        artist_words = set() if artist_is_label else set(_clean_tokens(artist))
-
-        # Core song title tokens (from primary segment) + subtitle/artist tokens (after : or |)
-        parts = [p.strip() for p in re.split(r"[|:\-–—•/]", track.title) if p.strip()]
-        generic_heads = {"full audio", "full song", "official", "official video", "official audio", "lyric", "lyrics", "song"}
-        head_idx = 1 if parts and parts[0].lower() in generic_heads and len(parts) > 1 else 0
-        head_words = set(_clean_tokens(parts[head_idx] if parts else track.title))
-        if not head_words:
-            head_words = set(_clean_tokens(queries[0]))
-        subtitle_words: set[str] = set()
-        for seg in parts[head_idx + 1 :]:
-            subtitle_words.update(_clean_tokens(re.sub(r"#\w+", " ", seg)))
-        hint_artist_words = artist_words | (subtitle_words - head_words)
-        allowed_words = head_words | subtitle_words | artist_words
-
+        opts = {**_base_ydl_opts(fast=True), "extract_flat": True, "skip_download": True}
+        canon = _search_itunes_sync(queries[0], limit=3)
+        if not canon:
+            canon = [(track, track.duration)]
         scored: list[tuple[float, str]] = []
-        seen_urls: set[str] = set()
-
-        for q_idx, q in enumerate(queries[:2]):
+        seen: set[str] = set()
+        for q in queries[:2]:
             try:
                 with yt_dlp.YoutubeDL(opts) as ydl:
                     data = ydl.extract_info(f"scsearch6:{q}", download=False)
             except Exception:
                 continue
-            entries = [e for e in ((data or {}).get("entries") or []) if e and (e.get("webpage_url") or e.get("url"))]
-            for e in entries:
-                url = str(e.get("webpage_url") or e.get("url"))
-                if url in seen_urls:
+            for e in (data or {}).get("entries") or []:
+                if not e or not (e.get("webpage_url") or e.get("url")):
                     continue
-                seen_urls.add(url)
-                dur = int(e.get("duration") or 0)
-                if dur and (dur < 45 or dur > self.max_duration_sec):
+                sc = _to_track(e, provider_hint="soundcloud")
+                if sc.webpage_url in seen:
                     continue
-                # Guard 1: Duration must plausibly match the requested song so unrelated remixes/medleys are rejected.
-                if track.duration > 0 and dur > 0:
-                    max_diff = max(25, int(track.duration * 0.22))
-                    if abs(dur - track.duration) > max_diff:
-                        continue
-
-                cand_title_raw = str(e.get("title") or "")
-                cand_title_lower = cand_title_raw.lower()
-                cand_artist_raw = str(e.get("uploader") or e.get("artist") or "")
-                cand_title_tokens = _clean_tokens(cand_title_raw)
-                cand_title_set = set(cand_title_tokens)
-                cand_artist_set = set(_clean_tokens(cand_artist_raw))
-                cand_hay_set = cand_title_set | cand_artist_set
-
-                if not cand_title_tokens or not head_words:
-                    continue
-
-                # Guard 2: Reject unsolicited covers/karaoke/instrumental/loops when not in original seed title.
-                if any(
-                    nw in cand_title_lower and nw not in seed_lower
-                    for nw in ("cover", "karaoke", "instrumental", "10 minutes", "loop", "qawwali", "mashup", "jukebox")
-                ):
-                    continue
-
-                # Guard 3: Require all (or >= 80% for long titles) core title words to be present in candidate title.
-                head_matches = sum(1 for w in head_words if w in cand_title_set)
-                min_head_required = len(head_words) if len(head_words) <= 3 else max(3, int(len(head_words) * 0.8 + 0.999))
-                if head_matches < min_head_required:
-                    continue
-
-                # Guard 4: Precision check — reject unrelated titles that merely happen to contain common words like "karta hoon".
-                matched_in_cand = sum(1 for w in cand_title_tokens if w in allowed_words)
-                precision = matched_in_cand / max(1, len(cand_title_tokens))
-                artist_match_count = sum(1 for w in hint_artist_words if w in cand_hay_set)
-                min_precision = 0.78 if (len(head_words) <= 2 and artist_match_count == 0) else 0.65
-                if precision < min_precision:
-                    continue
-
-                score = precision * 5.0 + head_matches * 1.5 + artist_match_count * 2.5 - q_idx * 0.25
-                for w in MODIFIER_WORDS:
-                    if w in cand_title_lower and w not in seed_lower:
-                        score -= 3.5
-                scored.append((score, url))
-
-        scored.sort(key=lambda pair: pair[0], reverse=True)
+                seen.add(sc.webpage_url)
+                ok, score, _ = self._verify_sc_candidate(sc, q, canon)
+                if ok:
+                    scored.append((score, sc.webpage_url))
+        scored.sort(key=lambda p: p[0], reverse=True)
         return [u for _, u in scored[:max_results]]
 
-    def _pick_soundcloud_match(self, track: TrackRecord) -> str | None:
-        cands = self._pick_soundcloud_candidates(track, max_results=1)
-        return cands[0] if cands else None
+    def _download_itunes_preview(self, track: TrackRecord, quality: str) -> Path:
+        safe_url = validate_public_url(track.webpage_url)
+        host = (urlparse(safe_url).hostname or "").lower()
+        if not any(host == h or host.endswith("." + h) for h in ITUNES_AUDIO_HOSTS):
+            raise ValueError("Untrusted preview host.")
+        dest = self.download_dir / f"{track.track_id}_{quality}_{CACHE_VERSION}.m4a"
+        tmp = self.download_dir / f"{track.track_id}_{quality}_{CACHE_VERSION}.tmp"
+        req = urllib.request.Request(safe_url, headers={"User-Agent": "MusicByRelax/3.1"})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            ct = (resp.headers.get("Content-Type") or "").lower()
+            if ct and not (ct.startswith("audio/") or "mp4" in ct or "octet-stream" in ct):
+                raise ValueError(f"Unexpected preview content-type: {ct}")
+            data = resp.read(16 * 1024 * 1024)
+        if len(data) < 4096:
+            raise ValueError("Preview audio response was empty.")
+        tmp.write_bytes(data)
+        tmp.replace(dest)
+        self.record_diag(
+            {
+                "stage": "download_ok",
+                "track_id": track.track_id,
+                "provider": "itunes",
+                "provider_id": _infer_provider_id(track),
+                "expected_title": track.title[:60],
+                "resolved_title": track.title[:60],
+                "expected_dur": track.duration,
+                "resolved_dur": 30,
+                "cache_key": dest.name,
+                "cache_hit": False,
+            }
+        )
+        return dest
 
-    def _try_ytdlp_download(self, url: str, quality: str, track_id: str, *, use_yt_alt_clients: bool = False) -> Path | None:
+    def _verify_resolved_info(self, track: TrackRecord, info: dict[str, Any], provider: str) -> None:
+        resolved_id = str(info.get("id") or "")
+        expected_id = _infer_provider_id(track)
+        if provider == "youtube" and expected_id and resolved_id and resolved_id != expected_id:
+            raise ValueError(f"Resolved YouTube ID mismatch ({resolved_id} != {expected_id}).")
+        if provider == "soundcloud" and expected_id.isdigit() and resolved_id and resolved_id != expected_id:
+            raise ValueError(f"Resolved SoundCloud ID mismatch ({resolved_id} != {expected_id}).")
+
+        res_dur = int(info.get("duration") or 0)
+        if track.duration > 0 and res_dur > 0:
+            max_diff = max(20, int(track.duration * 0.20))
+            if abs(res_dur - track.duration) > max_diff:
+                raise ValueError(f"Resolved duration mismatch ({res_dur}s vs {track.duration}s).")
+
+    def _try_ytdlp_download(
+        self,
+        track: TrackRecord,
+        quality: str,
+        provider: str,
+        *,
+        use_yt_alt_clients: bool = False,
+    ) -> Path | None:
         dl_opts = {
-            **_base_ydl_opts(use_yt_alt_clients=use_yt_alt_clients),
+            **_base_ydl_opts(use_yt_alt_clients=use_yt_alt_clients, fast=True),
             "noplaylist": True,
             "format": QUALITY_FORMATS.get(quality, QUALITY_FORMATS["high"]),
-            "outtmpl": str(self.download_dir / f"{track_id}_{quality}.%(ext)s"),
+            "outtmpl": str(self.download_dir / f"{track.track_id}_{quality}_{CACHE_VERSION}.%(ext)s"),
             "max_filesize": 48 * 1024 * 1024,
         }
         with yt_dlp.YoutubeDL(dl_opts) as ydl:
-            info = ydl.extract_info(url, download=True)
-            if info:
-                path = Path(ydl.prepare_filename(info))
+            info = ydl.extract_info(track.webpage_url, download=False)
+            if not info:
+                return None
+            self._verify_resolved_info(track, info, provider)
+            info_dl = ydl.extract_info(track.webpage_url, download=True)
+            if info_dl:
+                path = Path(ydl.prepare_filename(info_dl))
                 if path.exists():
+                    # Transcode unsupported WebView formats (.opus/.webm/.ogg) into universal .m4a (AAC)
+                    if path.suffix.lower() not in (".m4a", ".mp3", ".aac"):
+                        m4a_path = path.with_suffix(".m4a")
+                        try:
+                            import subprocess
+
+                            proc = subprocess.run(
+                                ["ffmpeg", "-y", "-i", str(path), "-c:a", "aac", "-b:a", "160k", str(m4a_path)],
+                                capture_output=True,
+                                timeout=20,
+                            )
+                            if proc.returncode == 0 and m4a_path.exists() and m4a_path.stat().st_size > 4096:
+                                path.unlink(missing_ok=True)
+                                path = m4a_path
+                        except Exception:
+                            pass
+                    self.record_diag(
+                        {
+                            "stage": "download_ok",
+                            "track_id": track.track_id,
+                            "provider": provider,
+                            "provider_id": str(info_dl.get("id") or ""),
+                            "expected_title": track.title[:60],
+                            "resolved_title": str(info_dl.get("title") or "")[:60],
+                            "expected_artist": track.artist[:40],
+                            "resolved_artist": str(info_dl.get("uploader") or info_dl.get("artist") or "")[:40],
+                            "expected_dur": track.duration,
+                            "resolved_dur": int(info_dl.get("duration") or 0),
+                            "cache_key": path.name,
+                            "cache_hit": False,
+                        }
+                    )
                     return path
         return None
 
     def _sync_download(self, track: TrackRecord, quality: str) -> Path:
+        """Strictly download ONLY the exact selected track from its own provider. Zero cross-provider substitution."""
         self.api_calls += 1
         self.download_dir.mkdir(parents=True, exist_ok=True)
+        provider = _infer_provider(track.webpage_url, track.track_id)
+
+        if provider == "itunes":
+            return self._download_itunes_preview(track, quality)
+
         if track.duration and track.duration > self.max_duration_sec:
             raise ValueError(f"Track '{track.title}' exceeds max duration ({self.max_duration_sec}s).")
 
-        primary_err: Exception | None = None
-        is_yt = bool(extract_youtube_id(track.webpage_url) or "youtube.com" in track.webpage_url.lower() or "youtu.be" in track.webpage_url.lower())
+        if provider == "youtube" and not self.enable_youtube:
+            raise RuntimeError("YouTube source is disabled by owner settings.")
+        if provider == "soundcloud" and not self.enable_soundcloud:
+            raise RuntimeError("SoundCloud source is disabled by owner settings.")
 
+        primary_err: Exception | None = None
         try:
-            path = self._try_ytdlp_download(track.webpage_url, quality, track.track_id)
+            path = self._try_ytdlp_download(track, quality, provider)
             if path:
                 return path
         except Exception as exc:
             primary_err = exc
 
-        # Tier 2: Retry YouTube with alternative player clients if no cookies configured.
-        if is_yt and not _has_yt_cookies():
+        if provider == "youtube" and not _has_yt_cookies():
             try:
-                path = self._try_ytdlp_download(track.webpage_url, quality, track.track_id, use_yt_alt_clients=True)
+                path = self._try_ytdlp_download(track, quality, provider, use_yt_alt_clients=True)
                 if path:
                     return path
             except Exception as exc:
                 primary_err = primary_err or exc
 
-        # Tier 3: Clean short-query SoundCloud fallback (handles noisy Bollywood/YouTube titles).
-        if self.enable_soundcloud and "soundcloud.com" not in track.webpage_url.lower():
-            for sc_url in self._pick_soundcloud_candidates(track, max_results=2):
-                try:
-                    path = self._try_ytdlp_download(sc_url, quality, track.track_id)
-                    if path:
-                        return path
-                except Exception:
-                    continue
-
+        # NEVER substitute another song or cross-provider match onto this track_id.
         if primary_err:
+            err_msg = str(primary_err)
+            if "not a bot" in err_msg.lower() or "sign in" in err_msg.lower():
+                raise RuntimeError("YouTube requires authentication on cloud servers. Try the Official Preview or a Verified Full Track.") from primary_err
             raise primary_err
-        raise RuntimeError("Audio download failed across all sources.")
+        raise RuntimeError("Exact recording stream is unavailable from provider.")
 
     def _evict_lru_cache(self) -> None:
         if not self.download_dir.exists():
@@ -661,10 +1008,10 @@ class MusicService:
         preferred_artists: list[str] | None = None,
         count: int = 8,
     ) -> list[TrackRecord]:
-        """Dynamically fetch, filter, and rank related songs without hardcoding."""
+        """Dynamically fetch verified playable related songs."""
         candidates = await asyncio.wait_for(
             asyncio.to_thread(self._sync_fetch_related_candidates, seed_track),
-            timeout=25.0,
+            timeout=20.0,
         )
         return self.rank_and_filter_candidates(
             candidates,
@@ -677,53 +1024,45 @@ class MusicService:
 
     def _sync_fetch_related_candidates(self, seed_track: TrackRecord) -> list[TrackRecord]:
         collected: list[TrackRecord] = []
-        vid = extract_youtube_id(seed_track.webpage_url)
         ydl_opts = {
-            **_base_ydl_opts(),
+            **_base_ydl_opts(fast=True),
             "extract_flat": True,
             "skip_download": True,
-            "playlistend": 22,
+            "playlistend": 18,
         }
+        artist_clean = seed_track.artist if seed_track.artist != "Unknown Artist" else ""
+        artist_is_label = any(lbl in artist_clean.lower() for lbl in LABEL_CHANNELS)
+        artist_q = "" if artist_is_label else artist_clean.split(",")[0].split("&")[0].strip()
 
-        if self.enable_soundcloud and not _has_yt_cookies():
-            clean_queries = extract_clean_song_queries(seed_track.title, seed_track.artist)
-            sc_q = clean_queries[0] if clean_queries else seed_track.title
+        # 1. Verified iTunes related tracks by artist / title (always genuinely playable previews!)
+        if artist_q:
+            for trk, _dur in _search_itunes_sync(artist_q, limit=6):
+                collected.append(trk)
+
+        # 2. SoundCloud tracks by artist when SoundCloud is enabled (strictly non-preview)
+        if self.enable_soundcloud and artist_q:
             self.api_calls += 1
             try:
                 with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                    sdata = ydl.extract_info(f"scsearch12:{sc_q}", download=False)
+                    sdata = ydl.extract_info(f"scsearch8:{artist_q}", download=False)
                 for entry in (sdata or {}).get("entries") or []:
                     if entry:
-                        t = _to_track(entry)
+                        t = _to_track(entry, provider_hint="soundcloud")
                         if t.webpage_url and not (t.duration and t.duration < 45):
                             collected.append(t)
             except Exception:
                 pass
 
-        if self.enable_youtube and vid:
+        # 3. YouTube Mix only if cookies configured (so Up Next doesn't queue blocked tracks)
+        vid = extract_youtube_id(seed_track.webpage_url)
+        if self.enable_youtube and _has_yt_cookies() and vid:
             self.api_calls += 1
-            mix_url = f"https://www.youtube.com/watch?v={vid}&list=RD{vid}"
             try:
                 with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                    mix_data = ydl.extract_info(mix_url, download=False)
+                    mix_data = ydl.extract_info(f"https://www.youtube.com/watch?v={vid}&list=RD{vid}", download=False)
                 for entry in (mix_data or {}).get("entries") or []:
                     if entry:
-                        t = _to_track(entry)
-                        if t.webpage_url:
-                            collected.append(t)
-            except Exception:
-                pass
-
-        if len(collected) < 8:
-            self.api_calls += 1
-            artist_part = seed_track.artist if seed_track.artist != "Unknown Artist" else ""
-            search_q = f"ytsearch15:{artist_part} {_normalize_title(seed_track.title)} similar songs audio".strip()
-            try:
-                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                    sdata = ydl.extract_info(search_q, download=False)
-                for entry in (sdata or {}).get("entries") or []:
-                    if entry:
-                        t = _to_track(entry)
+                        t = _to_track(entry, provider_hint="youtube")
                         if t.webpage_url:
                             collected.append(t)
             except Exception:
@@ -756,7 +1095,8 @@ class MusicService:
         for cand in candidates:
             if cand.track_id in blocked_ids:
                 continue
-            if cand.duration and (cand.duration < 45 or cand.duration > self.max_duration_sec):
+            prov = _infer_provider(cand.webpage_url, cand.track_id)
+            if prov != "itunes" and cand.duration and (cand.duration < 45 or cand.duration > self.max_duration_sec):
                 continue
 
             norm = _normalize_title(cand.title)
@@ -785,7 +1125,6 @@ class MusicService:
 
         scored.sort(key=lambda pair: pair[0], reverse=True)
 
-        # Diversify so the same artist doesn't dominate >2 consecutive slots.
         selected: list[TrackRecord] = []
         deferred: list[TrackRecord] = []
         for _, cand in scored:

@@ -142,14 +142,13 @@ class TestRecommendationAndCache(unittest.TestCase):
             self.assertFalse(f1.exists())
             self.assertTrue(f2.exists())
 
+    @patch("music_service._search_itunes_sync", return_value=[])
     @patch("music_service.yt_dlp.YoutubeDL")
-    def test_soundcloud_fallback_on_youtube_bot_block(self, mock_ydl_cls: MagicMock) -> None:
+    def test_no_cross_provider_substitution_on_youtube_block(self, mock_ydl_cls: MagicMock, _mock_it) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             svc = MusicService(d, max_duration_sec=600)
-            trk = make_track("ytfail1", "Tum Hi Ho", "Arijit Singh", 260)
-            fallback_file = d / "ytfail1_high.mp3"
-            fallback_file.write_bytes(b"MP3DATA")
+            trk = make_track("yt_dQw4w9WgXcQ", "Tum Hi Ho", "Arijit Singh", 260)
 
             ydl = mock_ydl_cls.return_value.__enter__.return_value
 
@@ -159,22 +158,24 @@ class TestRecommendationAndCache(unittest.TestCase):
                 if target.startswith("scsearch"):
                     return {
                         "entries": [
-                            {"title": "Tum Hi Ho (Slowed + Reverb)", "duration": 310, "webpage_url": "https://soundcloud.com/a/slow"},
-                            {"title": "Tum Hi Ho - Arijit Singh", "duration": 260, "webpage_url": "https://soundcloud.com/a/orig"},
+                            {"id": "2", "title": "Tum Hi Ho (Slowed + Reverb)", "duration": 310, "webpage_url": "https://soundcloud.com/a/slow"},
+                            {"id": "1", "title": "Tum Hi Ho - Arijit Singh", "duration": 260, "webpage_url": "https://soundcloud.com/a/orig"},
                         ]
                     }
-                if target == "https://soundcloud.com/a/orig":
-                    return {"id": "sc1", "ext": "mp3"}
                 return None
 
             ydl.extract_info.side_effect = _extract
-            ydl.prepare_filename.return_value = str(fallback_file)
 
-            result = svc._sync_download(trk, "high")
-            self.assertEqual(result, fallback_file)
+            # Must refuse to play a SoundCloud file under a YouTube track's metadata
+            with self.assertRaises(RuntimeError):
+                svc._sync_download(trk, "high")
 
+            # Diagnostic helper strictly picks exact original over slowed+reverb
+            self.assertEqual(svc._pick_soundcloud_candidates(trk, max_results=2), ["https://soundcloud.com/a/orig"])
+
+    @patch("music_service._search_itunes_sync", return_value=[])
     @patch("music_service.yt_dlp.YoutubeDL")
-    def test_clean_song_queries_and_merged_search(self, mock_ydl_cls) -> None:
+    def test_clean_song_queries_and_merged_search(self, mock_ydl_cls, _mock_it) -> None:
         from music_service import extract_clean_song_queries
 
         qs = extract_clean_song_queries(
@@ -191,14 +192,14 @@ class TestRecommendationAndCache(unittest.TestCase):
                 if target.startswith("scsearch"):
                     return {
                         "entries": [
-                            {"title": "Preview Clip", "duration": 30, "webpage_url": "https://soundcloud.com/a/prev"},
-                            {"title": "Apna Bana Le", "duration": 240, "webpage_url": "https://soundcloud.com/a/full"},
+                            {"id": "prev1", "title": "Preview Clip", "duration": 30, "webpage_url": "https://soundcloud.com/a/prev"},
+                            {"id": "full1", "title": "Apna Bana Le", "duration": 240, "webpage_url": "https://soundcloud.com/a/full"},
                         ]
                     }
                 if target.startswith("ytsearch"):
                     return {
                         "entries": [
-                            {"title": "Apna Bana Le YT", "duration": 250, "webpage_url": "https://youtube.com/watch?v=abcdefghijk"},
+                            {"id": "abcdefghijk", "title": "Apna Bana Le YT", "duration": 250, "webpage_url": "https://youtube.com/watch?v=abcdefghijk"},
                         ]
                     }
                 return None
@@ -209,6 +210,7 @@ class TestRecommendationAndCache(unittest.TestCase):
             self.assertNotIn("https://soundcloud.com/a/prev", urls)
             self.assertIn("https://soundcloud.com/a/full", urls)
             self.assertEqual(urls[0], "https://soundcloud.com/a/full")
+            self.assertTrue(results[0].track_id.startswith("sc_"))
 
 
 class TestProductionAppAndConcurrency(unittest.IsolatedAsyncioTestCase):
@@ -428,11 +430,12 @@ class TestProductionAppAndConcurrency(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(dash["recent_broadcasts"][0]["delivered"], 2)
             self.assertIn("db_engine", dash["telemetry"])
 
-    def test_strict_soundcloud_fallback_rejects_mismatched_songs(self) -> None:
+    @patch("music_service._search_itunes_sync", return_value=[])
+    def test_strict_soundcloud_fallback_rejects_mismatched_songs(self, _mock_it) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             svc = MusicService(Path(tmp), max_duration_sec=600)
             yt_track = TrackRecord(
-                track_id="karta1",
+                track_id="yt_-OYTPbOGWEU",
                 title="Karta Hoon (Official MV) : Gurman | Saaheal | New Hindi Song 2026",
                 artist="Kollabz",
                 album="",
@@ -441,9 +444,9 @@ class TestProductionAppAndConcurrency(unittest.IsolatedAsyncioTestCase):
                 thumbnail="",
             )
             fake_entries = [
-                {"title": "Mat Pooch Mere Mehboob Sanam Tujhe Kitna Pyar Mein Karta Hoon", "uploader": "Shony Jutt", "duration": 499, "webpage_url": "https://soundcloud.com/x/mat-pooch"},
-                {"title": "Fariyad main tujhse karta hoon-original", "uploader": "Musa Qureshi", "duration": 231, "webpage_url": "https://soundcloud.com/x/fariyad"},
-                {"title": "Ride Karta Hoon", "uploader": "Rap'Ops", "duration": 172, "webpage_url": "https://soundcloud.com/x/ride"},
+                {"id": "1", "title": "Mat Pooch Mere Mehboob Sanam Tujhe Kitna Pyar Mein Karta Hoon", "uploader": "Shony Jutt", "duration": 499, "webpage_url": "https://soundcloud.com/x/mat-pooch"},
+                {"id": "2", "title": "Fariyad main tujhse karta hoon-original", "uploader": "Musa Qureshi", "duration": 231, "webpage_url": "https://soundcloud.com/x/fariyad"},
+                {"id": "3", "title": "Ride Karta Hoon", "uploader": "Rap'Ops", "duration": 172, "webpage_url": "https://soundcloud.com/x/ride"},
             ]
             with patch("music_service.yt_dlp.YoutubeDL") as mock_ydl_cls:
                 ydl = mock_ydl_cls.return_value.__enter__.return_value
@@ -453,7 +456,7 @@ class TestProductionAppAndConcurrency(unittest.IsolatedAsyncioTestCase):
 
                 # Exact song & plausible duration should still match cleanly
                 valid_entries = fake_entries + [
-                    {"title": "Karta Hoon - Gurman", "uploader": "Gurman Official", "duration": 250, "webpage_url": "https://soundcloud.com/x/karta-hoon-gurman"}
+                    {"id": "4", "title": "Karta Hoon - Gurman", "uploader": "Gurman Official", "duration": 250, "webpage_url": "https://soundcloud.com/x/karta-hoon-gurman"}
                 ]
                 ydl.extract_info.return_value = {"entries": valid_entries}
                 self.assertEqual(
