@@ -437,6 +437,14 @@ def _lookup_canonical_metadata_sync(query: str, limit: int = 6) -> list[tuple[Tr
             if trk.track_id not in seen_ids:
                 seen_ids.add(trk.track_id)
                 out.append((trk, canonical_dur))
+    q_low = (query or "").lower()
+    out.sort(
+        key=lambda pair: sum(
+            1
+            for w in MODIFIER_WORDS + ("flip", "dance mix", "chill", "stripped")
+            if re.search(rf"\b{re.escape(w)}\b", f"{pair[0].title} {pair[0].album}".lower()) and w not in q_low
+        )
+    )
     return out[:limit]
 
 
@@ -514,8 +522,11 @@ def _search_hearthis_sync(query: str, limit: int = 6) -> list[TrackRecord]:
 
 
 def _search_archive_sync(query: str, limit: int = 4) -> list[TrackRecord]:
-    """Query Internet Archive public audio catalog and resolve direct MP3/M4A file metadata."""
+    """Query Internet Archive public audio catalog and resolve matching track MP3/M4A file metadata."""
     hdrs = {"User-Agent": "Mozilla/5.0 (compatible; MusicByRelax/5.0)"}
+    q_tokens = _clean_tokens(query)
+    if not q_tokens:
+        return []
     try:
         full_q = f"({query}) AND mediatype:audio"
         u = f"https://archive.org/advancedsearch.php?q={urllib.parse.quote(full_q)}&fl[]=identifier,title,creator&rows=5&page=1&output=json"
@@ -537,31 +548,51 @@ def _search_archive_sync(query: str, limit: int = 4) -> list[TrackRecord]:
         except Exception:
             return None
         files = meta.get("files") or []
-        audio_f = None
-        for ext in (".mp3", ".m4a", ".ogg"):
-            cand = next((f for f in files if isinstance(f, dict) and str(f.get("name") or "").lower().endswith(ext)), None)
-            if cand:
-                audio_f = cand
-                break
-        if not audio_f:
+        audio_cands = [
+            f
+            for f in files
+            if isinstance(f, dict) and str(f.get("name") or "").lower().endswith((".mp3", ".m4a", ".ogg"))
+        ]
+        if not audio_cands:
             return None
-        dur = _parse_ia_duration(audio_f.get("length"))
-        if dur < 45 or dur > 660:
+
+        best_f = None
+        best_score = -1
+        for f in audio_cands:
+            dur_f = _parse_ia_duration(f.get("length"))
+            if dur_f < 45 or dur_f > 660:
+                continue
+            fname = str(f.get("name") or "")
+            ftitle = str(f.get("title") or Path(fname).stem)
+            ftoks = set(_clean_tokens(f"{ftitle} {Path(fname).stem}"))
+            ov = sum(1 for w in q_tokens if w in ftoks)
+            if ov > best_score:
+                best_score = ov
+                best_f = f
+
+        if not best_f or best_score < 1:
             return None
-        fname = str(audio_f["name"])
+        dur = _parse_ia_duration(best_f.get("length"))
+        fname = str(best_f["name"])
         dl_url = f"https://archive.org/download/{urllib.parse.quote(ident)}/{urllib.parse.quote(fname)}"
         try:
             safe_dl = validate_public_url(dl_url)
         except ValueError:
             return None
-        raw_title = doc.get("title")
-        title = str(raw_title[0] if isinstance(raw_title, list) and raw_title else raw_title or ident).strip()
         raw_creator = doc.get("creator")
+        file_title = str(best_f.get("title") or Path(fname).stem).strip()
+        # Only fall back to Archive doc title when this item is a single-track upload rather than an album collection.
+        if len(audio_cands) == 1:
+            raw_title = doc.get("title")
+            doc_title = str(raw_title[0] if isinstance(raw_title, list) and raw_title else raw_title or "").strip()
+            if doc_title and any(w in set(_clean_tokens(doc_title)) for w in q_tokens):
+                file_title = doc_title
         artist = str(raw_creator[0] if isinstance(raw_creator, list) and raw_creator else raw_creator or "Internet Archive").strip()
-        safe_ident = re.sub(r"[^a-zA-Z0-9_-]", "", ident)[:40] or hashlib.sha1(ident.encode()).hexdigest()[:12]
+        fhash = hashlib.sha1(fname.encode("utf-8", errors="ignore")).hexdigest()[:5]
+        safe_ident = re.sub(r"[^a-zA-Z0-9_-]", "", ident)[:32] or hashlib.sha1(ident.encode()).hexdigest()[:12]
         return TrackRecord(
-            track_id=f"ia_{safe_ident}",
-            title=title,
+            track_id=f"ia_{safe_ident}_{fhash}",
+            title=file_title,
             artist=artist,
             album="",
             duration=dur,
@@ -773,7 +804,12 @@ class MusicService:
             album_hit = sum(1 for w in ref_album_set if w in cand_hay)
             prec = sum(1 for w in cand_title_tokens if w in allowed) / max(1, len(cand_title_tokens))
 
-            if len(ref_title_set) <= 2 and ref_artist_set and artist_hit == 0 and prec < 0.80:
+            # Inspect parenthetical credits too (prevents "(Wrong Artist)" homonyms like "Heeriye - (Bilal Saeed)")
+            unbracketed_low = NOISE_WORDS_RE.sub(" ", urllib.parse.unquote(cand.title or "").replace("_", " "))
+            raw_tokens = [w for w in re.sub(r"[^a-zA-Z0-9\s]+", " ", unbracketed_low).lower().split() if len(w) >= 2]
+            raw_prec = sum(1 for w in raw_tokens if w in allowed) / max(1, len(raw_tokens))
+
+            if len(ref_title_set) <= 2 and ref_artist_set and artist_hit == 0 and min(prec, raw_prec) < 0.80:
                 return False, -99.0, "artist_mismatch_short_title"
 
             # Path A: Clean title precision (>= 0.65)
@@ -784,7 +820,7 @@ class MusicService:
             tight_dur_ok = ref_dur > 0 and cand.duration > 0 and abs(cand.duration - ref_dur) <= max(15, int(ref_dur * 0.12))
             credit_heavy_ok = (
                 best_canon_overlap >= 0.99
-                and (artist_hit >= 1 or album_hit >= 1 or tight_dur_ok)
+                and (artist_hit >= 1 or album_hit >= 1)
                 and unexpected_leading <= 2
             )
 

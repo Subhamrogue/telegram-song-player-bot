@@ -173,10 +173,12 @@ class TestRecommendationAndCache(unittest.TestCase):
             # Diagnostic helper strictly picks exact original over slowed+reverb
             self.assertEqual(svc._pick_soundcloud_candidates(trk, max_results=2), ["https://soundcloud.com/a/orig"])
 
+    @patch("music_service._search_archive_sync", return_value=[])
+    @patch("music_service._search_hearthis_sync", return_value=[])
     @patch("music_service._search_audius_sync", return_value=[])
-    @patch("music_service._search_itunes_sync", return_value=[])
+    @patch("music_service._lookup_canonical_metadata_sync", return_value=[])
     @patch("music_service.yt_dlp.YoutubeDL")
-    def test_clean_song_queries_and_merged_search(self, mock_ydl_cls, _mock_it, _mock_au) -> None:
+    def test_clean_song_queries_and_merged_search(self, mock_ydl_cls, _mock_it, _mock_au, _mock_ht, _mock_ia) -> None:
         from music_service import extract_clean_song_queries
 
         qs = extract_clean_song_queries(
@@ -564,6 +566,19 @@ class TestProductionAppAndConcurrency(unittest.IsolatedAsyncioTestCase):
             )
             ok_mash, _sc2, _reason2 = svc._verify_full_candidate(sc_mashup, "Kesariya Arijit Singh", kesariya_canon)
             self.assertFalse(ok_mash)
+
+            heeriye_canon = [(make_track("meta_h", "Heeriye", "Jasleen Royal & Arijit Singh", 194), 194)]
+            sc_bilal = TrackRecord(
+                track_id="sc_187297974",
+                title="Heeriye - (Bilal Saeed) - (4songs.PK)",
+                artist="hummaira",
+                album="",
+                duration=195,
+                webpage_url="https://soundcloud.com/x/heeriye-bilal",
+                thumbnail="",
+            )
+            ok_bilal, _sc3, _reason3 = svc._verify_full_candidate(sc_bilal, "Heeriye Jasleen Royal Arijit Singh", heeriye_canon)
+            self.assertFalse(ok_bilal)
 
             stub = Path(tmp) / "stub.m4a"
             stub.write_bytes(b"\x00\x00\x00\x18stypmsdh" + b"\x00" * 30000)
