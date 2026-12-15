@@ -26,7 +26,7 @@ from storage import TrackRecord
 
 logger = logging.getLogger(__name__)
 
-CACHE_VERSION = "v3"
+CACHE_VERSION = "v4"
 ITUNES_AUDIO_HOSTS = ("audio-ssl.itunes.apple.com", "audio.itunes.apple.com")
 
 NOISE_KEYWORDS = (
@@ -68,6 +68,9 @@ MODIFIER_WORDS = (
     "slowed",
     "reverb",
     "8d",
+    "16d",
+    "3d audio",
+    "bass boosted",
     "lofi",
     "lo-fi",
     "nightcore",
@@ -84,6 +87,7 @@ MODIFIER_WORDS = (
     "qawwali",
     "jukebox",
     "status",
+    "bhojpuri",
 )
 
 NOISE_WORDS_RE = re.compile(
@@ -635,10 +639,12 @@ class MusicService:
             hay = set(_clean_tokens(f"{trk.title} {trk.artist}"))
             recall = sum(1 for w in q_tokens if w in hay) / max(1, len(q_tokens))
             prec = sum(1 for w in _clean_tokens(trk.title) if w in q_set) / max(1, len(_clean_tokens(trk.title)))
+            tl = f"{trk.title} {trk.album}".lower()
+            mod_pen = sum(3.0 for w in MODIFIER_WORDS if w in tl and w not in q_low)
             if trk.track_id not in seen_ids:
                 seen_ids.add(trk.track_id)
                 # Rank above unplayable external YT when cookies aren't present, just behind verified full SC tracks
-                ranked.append((8.5 + recall * 2.0 + prec, trk))
+                ranked.append((8.5 + recall * 2.0 + prec - mod_pen, trk))
 
         # 3. YouTube tracks (top-ranked if cookies configured, otherwise lower as External/YouTube)
         yt_ready = _has_yt_cookies()
@@ -870,22 +876,27 @@ class MusicService:
             if info_dl:
                 path = Path(ydl.prepare_filename(info_dl))
                 if path.exists():
-                    # Transcode unsupported WebView formats (.opus/.webm/.ogg) into universal .m4a (AAC)
-                    if path.suffix.lower() not in (".m4a", ".mp3", ".aac"):
-                        m4a_path = path.with_suffix(".m4a")
+                    hdr = path.read_bytes()[:32]
+                    is_styp = b"styp" in hdr
+                    is_mp4_hdr = b"ftyp" in hdr or is_styp
+                    needs_remux = is_styp or (is_mp4_hdr and path.suffix.lower() != ".m4a") or (path.suffix.lower() not in (".m4a", ".mp3", ".aac"))
+                    if needs_remux:
+                        m4a_tmp = path.with_name(f"{path.stem}_fixed.m4a")
+                        m4a_final = path.with_suffix(".m4a")
                         try:
                             import subprocess
 
-                            proc = subprocess.run(
-                                ["ffmpeg", "-y", "-i", str(path), "-c:a", "aac", "-b:a", "160k", str(m4a_path)],
-                                capture_output=True,
-                                timeout=20,
-                            )
-                            if proc.returncode == 0 and m4a_path.exists() and m4a_path.stat().st_size > 4096:
+                            cmd_copy = ["ffmpeg", "-y", "-i", str(path), "-c:a", "copy", "-movflags", "+faststart", str(m4a_tmp)]
+                            cmd_aac = ["ffmpeg", "-y", "-i", str(path), "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", str(m4a_tmp)]
+                            proc = subprocess.run(cmd_copy if is_mp4_hdr else cmd_aac, capture_output=True, timeout=18)
+                            if (proc.returncode != 0 or not m4a_tmp.exists() or m4a_tmp.stat().st_size <= 4096) and is_mp4_hdr:
+                                proc = subprocess.run(cmd_aac, capture_output=True, timeout=18)
+                            if proc.returncode == 0 and m4a_tmp.exists() and m4a_tmp.stat().st_size > 4096:
                                 path.unlink(missing_ok=True)
-                                path = m4a_path
+                                m4a_tmp.replace(m4a_final)
+                                path = m4a_final
                         except Exception:
-                            pass
+                            m4a_tmp.unlink(missing_ok=True)
                     self.record_diag(
                         {
                             "stage": "download_ok",

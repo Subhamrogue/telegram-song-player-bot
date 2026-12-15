@@ -154,12 +154,23 @@ class PlaybackController:
 
     async def _populate_recommendations_bg(self, user_id: int, seed: TrackRecord) -> None:
         try:
+            if (await self.db.get_setting("enable_recommendations", "1")) != "1":
+                return
+            history = await self.db.get_history(user_id, limit=25)
+            favs = await self.db.list_favorites(user_id)
+            recs = await self.music.recommend_tracks(
+                seed,
+                exclude_ids={t.track_id for t in history},
+                exclude_titles={t.title for t in history},
+                preferred_artists=[t.artist for t in favs[:8]],
+                count=8,
+            )
             async with self._lock(user_id):
                 sess = await self.db.get_session(user_id)
                 cur = sess.get("current_track") or {}
                 if cur.get("track_id") != seed.track_id:
                     return
-                await self._populate_recommendations(user_id, seed, keep_manual=True)
+                await self.db.replace_recommended_queue(user_id, recs, keep_manual=True)
         except Exception as exc:
             logger.debug("Deferred recommendations skipped: %s", exc)
 
