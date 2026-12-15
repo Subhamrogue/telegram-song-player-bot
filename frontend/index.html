@@ -12,10 +12,10 @@
       --bg: #09090f;
       --bg-lowest: #06060a;
       --glass: rgba(21, 21, 34, 0.68);
-      --glass-strong: rgba(19, 19, 28, 0.88);
+      --glass-strong: rgba(19, 19, 28, 0.9);
       --surface-hi: #252433;
       --surface-max: #313040;
-      --border: rgba(46, 43, 66, 0.72);
+      --border: rgba(46, 43, 66, 0.74);
       --text: #e4e1ea;
       --muted: #ccc3d8;
       --dim: #958da1;
@@ -31,8 +31,8 @@
     html.light {
       --bg: #f4f3fb;
       --bg-lowest: #eae7f6;
-      --glass: rgba(255, 255, 255, 0.78);
-      --glass-strong: rgba(255, 255, 255, 0.94);
+      --glass: rgba(255, 255, 255, 0.8);
+      --glass-strong: rgba(255, 255, 255, 0.95);
       --surface-hi: #e8e5f5;
       --surface-max: #dad5ee;
       --border: rgba(124, 58, 237, 0.16);
@@ -56,75 +56,84 @@
       min-height: 100vh;
       overflow-x: hidden;
     }
-    .aurora-bg {
-      position: fixed;
-      inset: 0;
-      pointer-events: none;
-      overflow: hidden;
-      z-index: 0;
-    }
-    .orb {
-      position: absolute;
-      border-radius: 9999px;
-      filter: blur(72px);
-      animation: auroraDrift 15s ease-in-out infinite;
-    }
+    .aurora-bg { position: fixed; inset: 0; pointer-events: none; overflow: hidden; z-index: 0; }
+    .orb { position: absolute; border-radius: 9999px; filter: blur(74px); animation: auroraDrift 15s ease-in-out infinite; }
     .orb-1 { width: 320px; height: 320px; top: -90px; left: -70px; background: rgba(124, 58, 237, 0.28); }
     .orb-2 { width: 290px; height: 290px; top: 140px; right: -85px; background: rgba(59, 130, 246, 0.22); animation-delay: -5s; }
     .orb-3 { width: 260px; height: 260px; bottom: 80px; left: 25%; background: rgba(236, 72, 153, 0.14); animation-delay: -9s; }
     .reduced-motion .orb, .reduced-motion .wave-bar, .reduced-motion .eq span { animation: none !important; }
-    .no-aurora .aurora-bg { opacity: 0.18; }
+    .no-aurora .aurora-bg { opacity: 0.16; }
     @keyframes auroraDrift {
       0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
       50% { transform: translate3d(18px, -14px, 0) scale(1.07); }
     }
 
-    .app-frame {
-      position: relative;
-      z-index: 1;
-      max-width: 448px;
-      margin: 0 auto;
-      min-height: 100vh;
-      padding: calc(16px + var(--safe-top)) 16px calc(168px + var(--safe-bottom));
-    }
     .glass {
       background: var(--glass);
       backdrop-filter: blur(22px);
       -webkit-backdrop-filter: blur(22px);
       border: 1px solid var(--border);
     }
-    .header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      margin-bottom: 18px;
+    .material-symbols-outlined { font-size: 20px; line-height: 1; user-select: none; }
+    .mono { font-family: "Spline Sans Mono", monospace; font-variant-numeric: tabular-nums; }
+
+    /* Shell & Responsive 3-Column Desktop */
+    .shell-grid {
+      position: relative;
+      z-index: 1;
+      max-width: 448px;
+      margin: 0 auto;
+      min-height: 100vh;
+      padding: calc(14px + var(--safe-top)) 16px calc(168px + var(--safe-bottom));
     }
+    .desk-sidebar, .desk-right { display: none; }
+    @media (min-width: 1024px) {
+      .shell-grid {
+        max-width: 1320px;
+        display: grid;
+        grid-template-columns: 240px 1fr 340px;
+        gap: 22px;
+        padding: 24px 24px 110px;
+        align-items: start;
+      }
+      .desk-sidebar, .desk-right {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        position: sticky;
+        top: 24px;
+        border-radius: 24px;
+        padding: 16px;
+      }
+      .mobile-only-header, .dock-nav { display: none !important; }
+      .dock-wrap { max-width: 720px; }
+    }
+
+    .nav-item {
+      border: 0; width: 100%; background: transparent; color: var(--muted);
+      padding: 11px 14px; border-radius: 14px; display: flex; align-items: center; gap: 12px;
+      font-family: inherit; font-size: 14px; font-weight: 600; cursor: pointer; text-align: left;
+    }
+    .nav-item.active {
+      background: rgba(124, 58, 237, 0.25);
+      border: 1px solid rgba(210, 187, 255, 0.32);
+      color: var(--primary);
+    }
+
+    .header { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 18px; }
     .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
     .brand-icon {
-      width: 38px;
-      height: 38px;
-      border-radius: 9999px;
+      width: 38px; height: 38px; border-radius: 9999px;
       background: linear-gradient(135deg, var(--primary-solid), var(--secondary-solid));
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      box-shadow: 0 8px 22px rgba(124, 58, 237, 0.36);
-      flex-shrink: 0;
+      display: flex; align-items: center; justify-content: center;
+      box-shadow: 0 8px 22px rgba(124, 58, 237, 0.36); flex-shrink: 0;
     }
     .brand-txt strong { display: block; font-size: 16px; font-weight: 700; line-height: 1.15; }
-    .brand-txt span { display: block; font-size: 11px; font-weight: 600; color: var(--secondary); letter-spacing: 0.2px; }
+    .brand-txt span { display: block; font-size: 11px; font-weight: 600; color: var(--secondary); }
 
     .status-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      padding: 7px 12px;
-      border-radius: 9999px;
-      font-size: 12px;
-      font-weight: 600;
-      cursor: pointer;
-      color: var(--text);
+      display: inline-flex; align-items: center; gap: 7px; padding: 7px 12px;
+      border-radius: 9999px; font-size: 12px; font-weight: 600; cursor: pointer; color: var(--text);
     }
     .eq { display: inline-flex; align-items: flex-end; gap: 2px; height: 12px; }
     .eq span {
@@ -136,31 +145,20 @@
     .paused .eq span, .paused .wave-bar { animation-play-state: paused !important; transform: scaleY(0.32); }
     @keyframes wavePulse { 0%, 100% { transform: scaleY(0.32); } 50% { transform: scaleY(1); } }
 
-    .material-symbols-outlined { font-size: 20px; line-height: 1; user-select: none; }
-    .mono { font-family: "Spline Sans Mono", monospace; font-variant-numeric: tabular-nums; }
     .banner {
-      border-radius: 16px;
-      padding: 11px 14px;
-      font-size: 13px;
-      margin-bottom: 14px;
+      border-radius: 16px; padding: 11px 14px; font-size: 13px; margin-bottom: 14px;
       background: linear-gradient(135deg, rgba(124, 58, 237, 0.24), rgba(59, 130, 246, 0.18));
       border: 1px solid rgba(210, 187, 255, 0.3);
     }
-
     .greeting { font-size: 12px; font-weight: 600; color: var(--primary); margin: 0 0 4px; }
     .hero-h1 { font-size: 26px; font-weight: 700; letter-spacing: -0.4px; line-height: 1.22; margin: 0 0 14px; }
-    .sec-head { display: flex; align-items: center; justify-content: space-between; margin: 22px 0 10px; gap: 10px; }
-    .sec-head h2 { font-size: 18px; font-weight: 600; margin: 0; letter-spacing: -0.2px; }
+    .sec-head { display: flex; align-items: center; justify-content: space-between; margin: 20px 0 10px; gap: 10px; }
+    .sec-head h2 { font-size: 17px; font-weight: 600; margin: 0; letter-spacing: -0.2px; }
     .card { border-radius: 22px; padding: 14px; margin-bottom: 12px; }
 
     .search-pill {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      padding: 10px 14px;
-      border-radius: 9999px;
-      margin-bottom: 12px;
-      border: 1px solid rgba(210, 187, 255, 0.35);
+      display: flex; align-items: center; gap: 10px; padding: 9px 14px;
+      border-radius: 9999px; margin-bottom: 12px; border: 1px solid rgba(210, 187, 255, 0.35);
     }
     .search-pill input {
       flex: 1; min-width: 0; background: transparent; border: 0; outline: none;
@@ -169,61 +167,30 @@
     .search-pill input::placeholder { color: var(--dim); }
 
     .btn-pill {
-      border: 1px solid var(--border);
-      background: var(--glass);
-      color: var(--text);
-      border-radius: 9999px;
-      padding: 8px 14px;
-      font-family: inherit;
-      font-size: 12px;
-      font-weight: 600;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 6px;
-      cursor: pointer;
-      transition: transform 120ms ease-out, background 120ms ease-out;
+      border: 1px solid var(--border); background: var(--glass); color: var(--text);
+      border-radius: 9999px; padding: 8px 14px; font-family: inherit; font-size: 12px; font-weight: 600;
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px; cursor: pointer;
     }
     .btn-pill:active { transform: scale(0.96); }
     .btn-pill.primary {
       background: linear-gradient(135deg, var(--primary-solid), var(--secondary-solid));
-      color: #f3eff9;
-      border-color: transparent;
-      box-shadow: 0 8px 20px rgba(124, 58, 237, 0.32);
+      color: #f3eff9; border-color: transparent; box-shadow: 0 8px 20px rgba(124, 58, 237, 0.32);
     }
     .btn-pill.soft {
-      background: rgba(124, 58, 237, 0.22);
-      border-color: rgba(210, 187, 255, 0.42);
-      color: #f3eff9;
+      background: rgba(124, 58, 237, 0.22); border-color: rgba(210, 187, 255, 0.42); color: #f3eff9;
     }
     html.light .btn-pill.soft { color: var(--primary); }
 
     .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
-    .chip {
-      padding: 7px 13px;
-      border-radius: 9999px;
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--muted);
-      cursor: pointer;
-      transition: background 120ms ease-out;
-    }
-    .chip:hover { color: var(--text); background: var(--surface-hi); }
+    .chip { padding: 7px 13px; border-radius: 9999px; font-size: 12px; font-weight: 600; color: var(--muted); cursor: pointer; }
+    .chip.active, .chip:hover { color: var(--primary); background: rgba(124, 58, 237, 0.22); border-color: rgba(210, 187, 255, 0.4); }
 
     .list { display: flex; flex-direction: column; gap: 8px; }
     .track-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      padding: 9px 10px;
-      border-radius: 16px;
-      transition: background 120ms ease-out;
+      position: relative; display: flex; align-items: center; justify-content: space-between;
+      gap: 10px; padding: 9px 10px; border-radius: 16px;
     }
-    .track-row.active-track {
-      background: rgba(124, 58, 237, 0.22);
-      border-color: rgba(210, 187, 255, 0.42);
-    }
+    .track-row.active-track { background: rgba(124, 58, 237, 0.22); border-color: rgba(210, 187, 255, 0.42); }
     .track-main { display: flex; align-items: center; gap: 11px; min-width: 0; flex: 1; cursor: pointer; }
     .thumb { width: 46px; height: 46px; border-radius: 10px; object-fit: cover; flex-shrink: 0; background: var(--surface-hi); }
     .track-txt { min-width: 0; }
@@ -236,34 +203,31 @@
     .row-actions { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
     .mini-btn {
       width: 32px; height: 32px; border-radius: 9999px; border: 1px solid var(--border);
-      background: var(--glass); color: var(--muted); display: inline-flex;
-      align-items: center; justify-content: center; cursor: pointer;
+      background: var(--glass); color: var(--muted); display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
     }
     .mini-btn:hover { color: var(--text); background: var(--surface-hi); }
     .mini-btn .material-symbols-outlined { font-size: 17px; }
 
-    /* Now Playing Screen */
-    .np-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; }
+    /* Now Playing */
+    .np-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
     .np-circle {
       width: 40px; height: 40px; border-radius: 9999px; display: inline-flex;
       align-items: center; justify-content: center; color: var(--text); cursor: pointer;
     }
-    .art-stage { position: relative; max-width: 310px; margin: 4px auto 20px; aspect-ratio: 1 / 1; }
+    .art-stage { position: relative; max-width: 300px; margin: 4px auto 18px; aspect-ratio: 1 / 1; }
     .art-glow {
       position: absolute; inset: 14px; border-radius: 28px;
-      background: linear-gradient(45deg, rgba(124, 58, 237, 0.65), rgba(59, 130, 246, 0.55));
-      filter: blur(28px);
+      background: linear-gradient(45deg, rgba(124, 58, 237, 0.65), rgba(59, 130, 246, 0.55)); filter: blur(28px);
     }
     .art-img {
       position: relative; width: 100%; height: 100%; border-radius: 26px; object-fit: cover;
-      border: 1px solid rgba(255, 255, 255, 0.14); box-shadow: 0 22px 45px rgba(0, 0, 0, 0.55);
-      background: var(--surface-hi);
+      border: 1px solid rgba(255, 255, 255, 0.14); box-shadow: 0 22px 45px rgba(0, 0, 0, 0.55); background: var(--surface-hi);
     }
-    .np-title-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+    .np-title-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
     .np-title-row h1 { font-size: 22px; font-weight: 700; margin: 0 0 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .np-title-row p { margin: 0; font-size: 14px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-    .waveform { height: 34px; display: flex; align-items: flex-end; justify-content: space-between; gap: 4px; padding: 0 2px; margin-bottom: 10px; }
+    .waveform { height: 32px; display: flex; align-items: flex-end; justify-content: space-between; gap: 4px; padding: 0 2px; margin-bottom: 10px; }
     .wave-bar { flex: 1; border-radius: 9999px; transform-origin: bottom; animation: wavePulse 1.15s ease-in-out infinite; }
     .wave-bar:nth-child(3n+1) { background: var(--primary-solid); }
     .wave-bar:nth-child(3n+2) { background: var(--primary); animation-duration: 0.85s; animation-delay: 0.15s; }
@@ -275,15 +239,13 @@
       outline: none; cursor: pointer;
     }
     .slider::-webkit-slider-thumb {
-      -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%;
-      background: var(--primary); border: 2px solid #fff; cursor: pointer;
+      -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%; background: var(--primary); border: 2px solid #fff; cursor: pointer;
     }
     .time-row { display: flex; justify-content: space-between; font-size: 12px; color: var(--dim); margin-top: 6px; }
-    .controls { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin: 18px 0 14px; }
+    .controls { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin: 16px 0 12px; }
     .btn-ctl {
       width: 44px; height: 44px; border-radius: 9999px; border: 1px solid transparent;
-      background: transparent; color: var(--muted); display: inline-flex;
-      align-items: center; justify-content: center; cursor: pointer;
+      background: transparent; color: var(--muted); display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
     }
     .btn-ctl.glass-btn { background: var(--glass); border-color: var(--border); color: var(--text); }
     .btn-ctl.active { color: var(--primary); }
@@ -295,9 +257,9 @@
     }
     .btn-hero .material-symbols-outlined { font-size: 32px; }
     .vol-row { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
-    .action-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
+    .action-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
 
-    /* Subtabs & Settings */
+    /* Subtabs, Playlists & Settings */
     .subtabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 4px; border-radius: 9999px; margin-bottom: 14px; }
     .subtab {
       border: 0; border-radius: 9999px; padding: 8px; font-family: inherit; font-size: 12px;
@@ -307,69 +269,54 @@
     .liked-hero {
       border-radius: 20px; padding: 14px; margin-bottom: 14px; cursor: pointer;
       background: linear-gradient(135deg, rgba(124, 58, 237, 0.34), rgba(21, 21, 34, 0.72), rgba(59, 130, 246, 0.24));
-      border: 1px solid rgba(210, 187, 255, 0.36);
-      display: flex; align-items: center; justify-content: space-between;
+      border: 1px solid rgba(210, 187, 255, 0.36); display: flex; align-items: center; justify-content: space-between;
     }
-    .pl-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-    .setting-row {
-      display: flex; align-items: center; justify-content: space-between; gap: 12px;
-      padding: 13px 14px; border-radius: 18px; margin-bottom: 8px;
+    .pl-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+    .pl-card {
+      border-radius: 18px; padding: 12px; cursor: pointer; display: flex; flex-direction: column; gap: 8px;
     }
+    .setting-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 13px 14px; border-radius: 18px; margin-bottom: 8px; }
     .qual-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 8px; }
-    .qual-btn {
-      padding: 8px 6px; border-radius: 12px; border: 1px solid var(--border);
-      background: transparent; color: var(--muted); font-size: 12px; font-weight: 600; cursor: pointer;
-    }
+    .qual-btn { padding: 8px 6px; border-radius: 12px; border: 1px solid var(--border); background: transparent; color: var(--muted); font-size: 12px; font-weight: 600; cursor: pointer; }
     .qual-btn.active { background: var(--primary-solid); color: #ede0ff; border-color: transparent; }
 
-    /* Floating Mini Player + Glass Dock */
+    /* Sheets & Dock */
+    .sheet-backdrop {
+      position: fixed; inset: 0; z-index: 50; background: rgba(6, 6, 10, 0.72);
+      backdrop-filter: blur(8px); display: flex; align-items: flex-end; justify-content: center;
+    }
+    .sheet-panel {
+      width: 100%; max-width: 448px; border-radius: 26px 26px 0 0; padding: 16px 18px calc(22px + var(--safe-bottom));
+      background: var(--glass-strong); border-top: 1px solid rgba(210, 187, 255, 0.35);
+      display: flex; flex-direction: column; gap: 10px; max-height: 75vh; overflow-y: auto;
+    }
     .dock-wrap {
-      position: fixed;
-      bottom: 0; left: 0; right: 0;
-      max-width: 448px;
-      margin: 0 auto;
-      padding: 0 14px calc(12px + var(--safe-bottom));
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-      z-index: 40;
-      pointer-events: none;
+      position: fixed; bottom: 0; left: 0; right: 0; max-width: 448px; margin: 0 auto;
+      padding: 0 14px calc(12px + var(--safe-bottom)); display: flex; flex-direction: column; gap: 8px;
+      z-index: 40; pointer-events: none;
     }
     .mini-player {
-      pointer-events: auto;
-      border-radius: 20px;
-      overflow: hidden;
-      background: var(--glass-strong);
-      backdrop-filter: blur(24px);
-      border: 1px solid rgba(210, 187, 255, 0.26);
-      box-shadow: 0 16px 38px rgba(0, 0, 0, 0.58);
+      pointer-events: auto; border-radius: 20px; overflow: hidden; background: var(--glass-strong);
+      backdrop-filter: blur(24px); border: 1px solid rgba(210, 187, 255, 0.26); box-shadow: 0 16px 38px rgba(0, 0, 0, 0.58);
     }
     .mini-inner { padding: 8px 10px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
     .mini-progress-track { height: 2.5px; width: 100%; background: var(--surface-max); }
     .mini-progress-fill { height: 100%; width: 0%; background: linear-gradient(90deg, var(--primary-solid), var(--secondary-solid)); }
     .dock-nav {
-      pointer-events: auto;
-      border-radius: 9999px;
-      background: var(--glass-strong);
-      backdrop-filter: blur(24px);
-      border: 1px solid var(--border);
-      padding: 6px 8px;
-      display: grid;
-      grid-template-columns: repeat(5, 1fr);
+      pointer-events: auto; border-radius: 9999px; background: var(--glass-strong); backdrop-filter: blur(24px);
+      border: 1px solid var(--border); padding: 6px 8px; display: grid; grid-template-columns: repeat(5, 1fr);
       box-shadow: 0 18px 40px rgba(0, 0, 0, 0.65);
     }
     .dock-nav button {
-      border: 0; background: transparent; color: var(--muted);
-      display: flex; flex-direction: column; align-items: center; gap: 2px;
-      padding: 5px 0; font-family: inherit; font-size: 11px; font-weight: 600; cursor: pointer;
+      border: 0; background: transparent; color: var(--muted); display: flex; flex-direction: column;
+      align-items: center; gap: 2px; padding: 5px 0; font-family: inherit; font-size: 11px; font-weight: 600; cursor: pointer;
     }
     .dock-nav button.active { color: var(--primary); }
 
     .toast {
       position: fixed; top: calc(14px + var(--safe-top)); left: 50%; transform: translateX(-50%);
       background: var(--glass-strong); color: var(--text); border: 1px solid rgba(210, 187, 255, 0.45);
-      backdrop-filter: blur(18px); padding: 9px 16px; border-radius: 9999px; font-size: 12px; font-weight: 600; z-index: 60;
-      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+      backdrop-filter: blur(18px); padding: 9px 16px; border-radius: 9999px; font-size: 12px; font-weight: 600; z-index: 70;
     }
     .skeleton {
       height: 60px; border-radius: 16px;
@@ -377,303 +324,376 @@
       background-size: 200% 100%; animation: shimmer 1.2s infinite;
     }
     @keyframes shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
-
-    /* Responsive Desktop Shell (>= 1024px) */
-    @media (min-width: 1024px) {
-      .app-frame { max-width: 960px; padding-top: 28px; }
-    }
   </style>
 </head>
 <body>
   <div class="aurora-bg" aria-hidden="true">
-    <div class="orb orb-1"></div>
-    <div class="orb orb-2"></div>
-    <div class="orb orb-3"></div>
+    <div class="orb orb-1"></div><div class="orb orb-2"></div><div class="orb orb-3"></div>
   </div>
 
   <audio id="audio" preload="metadata" playsinline></audio>
   <div id="toast" class="toast" hidden></div>
 
-  <main class="app-frame paused" id="app-shell">
-    <header class="header">
-      <div class="brand">
+  <div class="shell-grid paused" id="app-shell">
+    <!-- DESKTOP LEFT NAVIGATION SIDEBAR -->
+    <aside class="desk-sidebar glass">
+      <div class="brand" style="margin-bottom:8px">
         <div class="brand-icon" aria-hidden="true">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
-            <path d="M5 15V9M9 18V6M13 14V10M17 17V7M21 13V11" stroke="#F3EFF9" stroke-width="2.2" stroke-linecap="round"/>
-          </svg>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none"><path d="M5 15V9M9 18V6M13 14V10M17 17V7M21 13V11" stroke="#F3EFF9" stroke-width="2.2" stroke-linecap="round"/></svg>
         </div>
-        <div class="brand-txt">
-          <strong>Music by Relax</strong>
-          <span>Live • @Dudamusicbot</span>
-        </div>
+        <div class="brand-txt"><strong>Music by Relax</strong><span>@Dudamusicbot</span></div>
       </div>
+      <nav id="desk-nav" style="display:flex;flex-direction:column;gap:4px">
+        <button type="button" class="nav-item active" data-tab="home"><span class="material-symbols-outlined">home</span>Discover</button>
+        <button type="button" class="nav-item" data-tab="search"><span class="material-symbols-outlined">search</span>Search</button>
+        <button type="button" class="nav-item" data-tab="player"><span class="material-symbols-outlined">play_circle</span>Now Playing</button>
+        <button type="button" class="nav-item" data-tab="queue"><span class="material-symbols-outlined">queue_music</span>Up Next</button>
+        <button type="button" class="nav-item" data-tab="library"><span class="material-symbols-outlined">library_music</span>Library</button>
+        <button type="button" class="nav-item" data-tab="settings"><span class="material-symbols-outlined">settings</span>Settings</button>
+      </nav>
+      <div class="glass" style="border-radius:16px;padding:12px;margin-top:8px">
+        <div style="font-size:11px;font-weight:700;color:var(--tertiary);text-transform:uppercase">Telegram Sync</div>
+        <div id="desk-quality-note" style="font-size:12px;color:var(--muted);margin-top:4px">Adaptive audio ready.</div>
+      </div>
+    </aside>
 
-      <button type="button" class="status-pill glass" id="header-queue-btn" title="Open Queue">
-        <span class="eq"><span></span><span></span><span></span></span>
-        <span id="header-status">Ready</span>
-      </button>
-    </header>
-
-    <div id="announcement-banner" class="banner" hidden></div>
-    <div id="auth-warning" class="banner" hidden></div>
-
-    <!-- 1. DISCOVER / HOME TAB -->
-    <section id="tab-home">
-      <p class="greeting" id="home-greeting">Welcome back</p>
-      <h1 class="hero-h1">Your midnight Music by Relax soundscape</h1>
-
-      <form id="home-search-shortcut" class="search-pill glass">
-        <span class="material-symbols-outlined" style="color:var(--primary)">search</span>
-        <input id="home-search-input" type="text" placeholder="Search any song, artist, or link..." />
-        <button class="btn-pill primary" type="submit" style="padding:6px 12px">Find</button>
-      </form>
-
-      <div id="continue-card" class="card glass" hidden>
-        <div class="sec-head" style="margin:0 0 10px">
-          <h2 style="font-size:15px">Continue Listening</h2>
-          <button class="btn-pill primary" id="continue-play-btn" type="button">Resume</button>
+    <!-- CENTER STAGE -->
+    <main style="min-width:0">
+      <header class="header mobile-only-header">
+        <div class="brand">
+          <div class="brand-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none"><path d="M5 15V9M9 18V6M13 14V10M17 17V7M21 13V11" stroke="#F3EFF9" stroke-width="2.2" stroke-linecap="round"/></svg>
+          </div>
+          <div class="brand-txt"><strong>Music by Relax</strong><span>Live • @Dudamusicbot</span></div>
         </div>
-        <div class="track-row" style="padding:4px 0">
-          <div class="track-main" id="continue-row">
-            <img id="continue-img" class="thumb" alt="" />
-            <div class="track-txt">
-              <strong id="continue-title"></strong>
-              <span id="continue-artist"></span>
+        <button type="button" class="status-pill glass" id="header-queue-btn" title="Open Queue">
+          <span class="eq"><span></span><span></span><span></span></span>
+          <span id="header-status">Ready</span>
+        </button>
+      </header>
+
+      <div id="announcement-banner" class="banner" hidden></div>
+      <div id="auth-warning" class="banner" hidden></div>
+
+      <!-- 1. HOME & DISCOVER -->
+      <section id="tab-home">
+        <p class="greeting" id="home-greeting">Welcome back</p>
+        <h1 class="hero-h1">Your midnight Music by Relax soundscape</h1>
+
+        <form id="home-search-shortcut" class="search-pill glass">
+          <span class="material-symbols-outlined" style="color:var(--primary)">search</span>
+          <input id="home-search-input" type="text" placeholder="Search any song, artist, or link..." />
+          <button class="btn-pill primary" type="submit" style="padding:6px 12px">Find</button>
+        </form>
+
+        <div id="continue-card" class="card glass" hidden>
+          <div class="sec-head" style="margin:0 0 10px">
+            <h2 style="font-size:15px">Continue Listening</h2>
+            <button class="btn-pill primary" id="continue-play-btn" type="button">Resume</button>
+          </div>
+          <div class="track-row" style="padding:4px 0">
+            <div class="track-main" id="continue-row">
+              <img id="continue-img" class="thumb" alt="" />
+              <div class="track-txt"><strong id="continue-title"></strong><span id="continue-artist"></span></div>
             </div>
           </div>
         </div>
-      </div>
 
-      <div class="sec-head"><h2>Discover &amp; Artists</h2></div>
-      <div id="home-artists" class="chips"></div>
+        <div class="sec-head"><h2>Discover &amp; Artists</h2></div>
+        <div id="home-artists" class="chips"></div>
 
-      <div class="sec-head">
-        <h2>Recommended For You</h2>
-        <button class="btn-pill" id="home-refresh-btn" type="button">Refresh</button>
-      </div>
-      <div id="home-recs" class="list"></div>
-
-      <div class="sec-head"><h2>Recently Played</h2></div>
-      <div id="home-recent" class="list"></div>
-    </section>
-
-    <!-- 2. SEARCH TAB -->
-    <section id="tab-search" hidden>
-      <h1 class="hero-h1" style="font-size:24px">Search</h1>
-      <form id="search-form" class="search-pill glass">
-        <span class="material-symbols-outlined" style="color:var(--primary)">search</span>
-        <input id="search-input" type="text" placeholder="Search songs, artists, or URL..." />
-        <button class="btn-pill primary" type="submit" style="padding:6px 13px">Search</button>
-      </form>
-      <div class="sec-head" style="margin-top:8px"><h2>Quick &amp; Recent Searches</h2></div>
-      <div id="recent-searches" class="chips"></div>
-      <div id="search-skeleton" class="list" hidden>
-        <div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>
-      </div>
-      <div id="search-results" class="list"></div>
-    </section>
-
-    <!-- 3. NOW PLAYING TAB -->
-    <section id="tab-player" hidden>
-      <div class="np-top">
-        <button type="button" id="np-collapse-btn" class="np-circle glass" aria-label="Collapse player">
-          <span class="material-symbols-outlined">keyboard_arrow_down</span>
-        </button>
-        <div style="text-align:center">
-          <div style="font-size:11px;font-weight:700;color:var(--secondary);letter-spacing:0.6px;text-transform:uppercase">Music by Relax</div>
-          <div style="font-size:12px;color:var(--muted)" id="np-quality-badge">Auto Mix • Streaming</div>
+        <div class="sec-head">
+          <h2>Recommended For You</h2>
+          <button class="btn-pill" id="home-refresh-btn" type="button">Refresh</button>
         </div>
-        <button type="button" id="np-open-queue-btn" class="np-circle glass" aria-label="Open queue">
-          <span class="material-symbols-outlined">queue_music</span>
-        </button>
-      </div>
+        <div id="home-recs" class="list"></div>
 
-      <div class="art-stage">
-        <div class="art-glow" aria-hidden="true"></div>
-        <img id="player-art" class="art-img" alt="Album artwork" />
-      </div>
+        <div class="sec-head"><h2>Recently Played</h2></div>
+        <div id="home-recent" class="list"></div>
+      </section>
 
-      <div class="np-title-row">
-        <div style="min-width:0;flex:1">
-          <h1 id="player-title">Select a song to play</h1>
-          <p id="player-artist">Use Search or Discover to start streaming</p>
-        </div>
-        <button id="fav-btn" type="button" class="np-circle glass" style="color:var(--tertiary)" aria-label="Favorite">
-          <span id="fav-icon" class="material-symbols-outlined">favorite_border</span>
-        </button>
-      </div>
-
-      <div class="waveform" aria-hidden="true">
-        <span class="wave-bar" style="height:14px"></span><span class="wave-bar" style="height:26px"></span>
-        <span class="wave-bar" style="height:18px"></span><span class="wave-bar" style="height:32px"></span>
-        <span class="wave-bar" style="height:22px"></span><span class="wave-bar" style="height:28px"></span>
-        <span class="wave-bar" style="height:15px"></span><span class="wave-bar" style="height:25px"></span>
-        <span class="wave-bar" style="height:19px"></span><span class="wave-bar" style="height:30px"></span>
-        <span class="wave-bar" style="height:14px"></span><span class="wave-bar" style="height:24px"></span>
-        <span class="wave-bar" style="height:17px"></span><span class="wave-bar" style="height:29px"></span>
-        <span class="wave-bar" style="height:13px"></span><span class="wave-bar" style="height:21px"></span>
-      </div>
-
-      <input id="seek-slider" class="slider" type="range" min="0" max="100" value="0" />
-      <div class="time-row mono">
-        <span id="cur-time">00:00</span>
-        <span id="tot-time">00:00</span>
-      </div>
-
-      <div class="controls">
-        <button id="shuffle-btn" type="button" class="btn-ctl" title="Shuffle"><span class="material-symbols-outlined">shuffle</span></button>
-        <button id="prev-btn" type="button" class="btn-ctl glass-btn" title="Previous"><span class="material-symbols-outlined">skip_previous</span></button>
-        <button id="seek-back-btn" type="button" class="btn-ctl" title="-10s"><span class="material-symbols-outlined">replay_10</span></button>
-        <button id="play-btn" type="button" class="btn-hero" title="Play / Pause"><span id="play-icon" class="material-symbols-outlined">play_arrow</span></button>
-        <button id="seek-fwd-btn" type="button" class="btn-ctl" title="+10s"><span class="material-symbols-outlined">forward_10</span></button>
-        <button id="next-btn" type="button" class="btn-ctl glass-btn" title="Next"><span class="material-symbols-outlined">skip_next</span></button>
-        <button id="repeat-btn" type="button" class="btn-ctl" title="Repeat"><span id="repeat-icon" class="material-symbols-outlined">repeat</span></button>
-      </div>
-
-      <div class="vol-row">
-        <button id="mute-btn" type="button" class="mini-btn" title="Mute"><span id="vol-icon" class="material-symbols-outlined">volume_up</span></button>
-        <input id="vol-slider" class="slider" type="range" min="0" max="100" value="90" style="flex:1" />
-      </div>
-
-      <div class="action-grid">
-        <button id="send-chat-btn" type="button" class="btn-pill soft"><span class="material-symbols-outlined">send</span>Send to Chat</button>
-        <button id="add-pl-btn" type="button" class="btn-pill glass"><span class="material-symbols-outlined">playlist_add</span>Save to Playlist</button>
-      </div>
-    </section>
-
-    <!-- 4. UP NEXT QUEUE TAB -->
-    <section id="tab-queue" hidden>
-      <div class="sec-head" style="margin-top:0">
-        <h1 class="hero-h1" style="margin:0;font-size:24px">Up Next (<span id="queue-count">0</span>)</h1>
-        <div style="display:flex;gap:6px">
-          <button id="regen-queue-btn" type="button" class="btn-pill">Refresh Mix</button>
-          <button id="clear-queue-btn" type="button" class="btn-pill">Clear</button>
-        </div>
-      </div>
-      <div id="queue-list" class="list"></div>
-    </section>
-
-    <!-- 5. LIBRARY TAB -->
-    <section id="tab-library" hidden>
-      <h1 class="hero-h1" style="font-size:24px">Your Library</h1>
-      <div class="liked-hero" id="liked-hero-card">
-        <div style="display:flex;align-items:center;gap:12px">
-          <div style="width:50px;height:50px;border-radius:14px;background:linear-gradient(135deg,var(--primary-solid),#ec4899);display:flex;align-items:center;justify-content:center">
-            <span class="material-symbols-outlined" style="color:#fff">favorite</span>
-          </div>
-          <div>
-            <strong style="display:block;font-size:15px">Liked Songs</strong>
-            <span class="mono" id="liked-count-label" style="font-size:12px;color:var(--muted)">0 tracks</span>
-          </div>
-        </div>
-        <span class="material-symbols-outlined" style="color:var(--primary)">play_arrow</span>
-      </div>
-
-      <div class="subtabs glass">
-        <button type="button" class="subtab active" data-lib="favorites">Liked</button>
-        <button type="button" class="subtab" data-lib="playlists">Playlists</button>
-        <button type="button" class="subtab" data-lib="history">History</button>
-      </div>
-
-      <div id="lib-favorites" class="list"></div>
-      <div id="lib-playlists" hidden>
-        <form id="new-pl-form" class="search-pill glass">
-          <input id="new-pl-input" type="text" placeholder="Create new playlist..." />
-          <button class="btn-pill primary" type="submit" style="padding:6px 12px">Create</button>
+      <!-- 2. SEARCH -->
+      <section id="tab-search" hidden>
+        <h1 class="hero-h1" style="font-size:24px">Search</h1>
+        <form id="search-form" class="search-pill glass">
+          <span class="material-symbols-outlined" style="color:var(--primary)">search</span>
+          <input id="search-input" type="text" placeholder="Search songs, artists, or URL..." />
+          <button class="btn-pill primary" type="submit" style="padding:6px 13px">Search</button>
         </form>
-        <div id="playlists-container" class="list"></div>
-      </div>
-      <div id="lib-history" hidden>
-        <div class="sec-head" style="margin-top:0">
-          <h2>Listening History</h2>
-          <button id="clear-history-btn" type="button" class="btn-pill">Clear</button>
+        <div class="chips" id="search-filter-chips">
+          <button type="button" class="chip glass active" data-sf="all">All Results</button>
+          <button type="button" class="chip glass" data-sf="instant">Instant Stream</button>
         </div>
-        <div id="history-list" class="list"></div>
-      </div>
-    </section>
+        <div class="sec-head" style="margin-top:8px"><h2>Quick &amp; Recent Searches</h2></div>
+        <div id="recent-searches" class="chips"></div>
+        <div id="search-skeleton" class="list" hidden><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>
+        <div id="search-results" class="list"></div>
+      </section>
 
-    <!-- 6. SETTINGS TAB -->
-    <section id="tab-settings" hidden>
-      <h1 class="hero-h1" style="font-size:24px">Settings</h1>
+      <!-- 3. NOW PLAYING -->
+      <section id="tab-player" hidden>
+        <div class="np-top">
+          <button type="button" id="np-collapse-btn" class="np-circle glass" aria-label="Back to Discover">
+            <span class="material-symbols-outlined">keyboard_arrow_down</span>
+          </button>
+          <div style="text-align:center">
+            <div style="font-size:11px;font-weight:700;color:var(--secondary);letter-spacing:0.6px;text-transform:uppercase">Music by Relax</div>
+            <div style="font-size:12px;color:var(--muted)" id="np-quality-badge">Auto Mix • Streaming</div>
+          </div>
+          <button type="button" id="np-open-queue-btn" class="np-circle glass" aria-label="Open queue">
+            <span class="material-symbols-outlined">queue_music</span>
+          </button>
+        </div>
 
-      <div class="card glass" style="display:flex;align-items:center;justify-content:space-between;gap:12px">
-        <div style="display:flex;align-items:center;gap:12px">
-          <div id="profile-avatar" style="width:46px;height:46px;border-radius:9999px;background:var(--primary-solid);display:flex;align-items:center;justify-content:center;font-weight:700;color:#fff">MR</div>
-          <div>
-            <strong id="profile-name" style="display:block;font-size:15px">Music Listener</strong>
-            <span id="profile-handle" style="font-size:12px;color:var(--secondary)">Telegram Connected</span>
+        <div class="art-stage">
+          <div class="art-glow" aria-hidden="true"></div>
+          <img id="player-art" class="art-img" alt="Album artwork" />
+        </div>
+
+        <div class="np-title-row">
+          <div style="min-width:0;flex:1">
+            <h1 id="player-title">Select a song to play</h1>
+            <p id="player-artist">Use Search or Discover to start streaming</p>
+          </div>
+          <button id="fav-btn" type="button" class="np-circle glass" style="color:var(--tertiary)" aria-label="Favorite">
+            <span id="fav-icon" class="material-symbols-outlined">favorite_border</span>
+          </button>
+        </div>
+
+        <div class="waveform" aria-hidden="true">
+          <span class="wave-bar" style="height:14px"></span><span class="wave-bar" style="height:26px"></span>
+          <span class="wave-bar" style="height:18px"></span><span class="wave-bar" style="height:32px"></span>
+          <span class="wave-bar" style="height:22px"></span><span class="wave-bar" style="height:28px"></span>
+          <span class="wave-bar" style="height:15px"></span><span class="wave-bar" style="height:25px"></span>
+          <span class="wave-bar" style="height:19px"></span><span class="wave-bar" style="height:30px"></span>
+          <span class="wave-bar" style="height:14px"></span><span class="wave-bar" style="height:24px"></span>
+          <span class="wave-bar" style="height:17px"></span><span class="wave-bar" style="height:29px"></span>
+          <span class="wave-bar" style="height:13px"></span><span class="wave-bar" style="height:21px"></span>
+        </div>
+
+        <input id="seek-slider" class="slider" type="range" min="0" max="100" value="0" />
+        <div class="time-row mono"><span id="cur-time">00:00</span><span id="tot-time">00:00</span></div>
+
+        <div class="controls">
+          <button id="shuffle-btn" type="button" class="btn-ctl" title="Shuffle"><span class="material-symbols-outlined">shuffle</span></button>
+          <button id="prev-btn" type="button" class="btn-ctl glass-btn" title="Previous"><span class="material-symbols-outlined">skip_previous</span></button>
+          <button id="seek-back-btn" type="button" class="btn-ctl" title="-10s"><span class="material-symbols-outlined">replay_10</span></button>
+          <button id="play-btn" type="button" class="btn-hero" title="Play / Pause"><span id="play-icon" class="material-symbols-outlined">play_arrow</span></button>
+          <button id="seek-fwd-btn" type="button" class="btn-ctl" title="+10s"><span class="material-symbols-outlined">forward_10</span></button>
+          <button id="next-btn" type="button" class="btn-ctl glass-btn" title="Next"><span class="material-symbols-outlined">skip_next</span></button>
+          <button id="repeat-btn" type="button" class="btn-ctl" title="Repeat"><span id="repeat-icon" class="material-symbols-outlined">repeat</span></button>
+        </div>
+
+        <div class="vol-row">
+          <button id="mute-btn" type="button" class="mini-btn" title="Mute"><span id="vol-icon" class="material-symbols-outlined">volume_up</span></button>
+          <input id="vol-slider" class="slider" type="range" min="0" max="100" value="90" style="flex:1" />
+        </div>
+
+        <div class="action-grid">
+          <button id="send-chat-btn" type="button" class="btn-pill soft"><span class="material-symbols-outlined">send</span>Send to Chat</button>
+          <button id="add-pl-btn" type="button" class="btn-pill glass"><span class="material-symbols-outlined">playlist_add</span>Save to Playlist</button>
+        </div>
+
+        <button id="expand-queue-sheet-btn" type="button" class="card glass" style="width:100%;display:flex;align-items:center;justify-content:space-between;color:var(--text);cursor:pointer">
+          <div style="text-align:left;min-width:0">
+            <div style="font-size:11px;font-weight:700;color:var(--primary);text-transform:uppercase">Up Next</div>
+            <div id="np-upnext-preview" style="font-size:13px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">View queue</div>
+          </div>
+          <span class="material-symbols-outlined">keyboard_arrow_up</span>
+        </button>
+      </section>
+
+      <!-- 4. UP NEXT QUEUE -->
+      <section id="tab-queue" hidden>
+        <div class="sec-head" style="margin-top:0">
+          <h1 class="hero-h1" style="margin:0;font-size:24px">Up Next (<span id="queue-count">0</span>)</h1>
+          <div style="display:flex;gap:6px">
+            <button id="regen-queue-btn" type="button" class="btn-pill">Refresh Mix</button>
+            <button id="clear-queue-btn" type="button" class="btn-pill">Clear</button>
           </div>
         </div>
-        <span style="padding:4px 10px;border-radius:9999px;background:rgba(124,58,237,0.28);color:var(--primary);font-size:11px;font-weight:700">Relax</span>
-      </div>
+        <div id="queue-list" class="list"></div>
+      </section>
 
-      <div class="setting-row glass">
-        <div><strong>Appearance</strong><div style="font-size:12px;color:var(--dim)">Midnight Aurora or Light mode</div></div>
-        <button id="theme-toggle-btn" type="button" class="btn-pill">Dark</button>
-      </div>
-
-      <div class="setting-row glass">
-        <div><strong>Dynamic Aurora Glow</strong><div style="font-size:12px;color:var(--dim)">Ambient gradient orbs behind glass panels</div></div>
-        <button id="aurora-toggle-btn" type="button" class="btn-pill">ON</button>
-      </div>
-
-      <div class="setting-row glass">
-        <div><strong>Reduced Motion</strong><div style="font-size:12px;color:var(--dim)">Minimize waveform &amp; orb animations</div></div>
-        <button id="motion-toggle-btn" type="button" class="btn-pill">OFF</button>
-      </div>
-
-      <div class="card glass">
-        <div style="display:flex;justify-content:space-between;align-items:center">
-          <strong>Streaming Quality</strong>
-          <span id="quality-label" class="mono" style="font-size:12px;color:var(--primary)">High</span>
+      <!-- 5. LIBRARY -->
+      <section id="tab-library" hidden>
+        <h1 class="hero-h1" style="font-size:24px">Your Library</h1>
+        <div class="liked-hero" id="liked-hero-card">
+          <div style="display:flex;align-items:center;gap:12px">
+            <div style="width:50px;height:50px;border-radius:14px;background:linear-gradient(135deg,var(--primary-solid),#ec4899);display:flex;align-items:center;justify-content:center">
+              <span class="material-symbols-outlined" style="color:#fff">favorite</span>
+            </div>
+            <div>
+              <strong style="display:block;font-size:15px">Liked Songs</strong>
+              <span class="mono" id="liked-count-label" style="font-size:12px;color:var(--muted)">0 tracks</span>
+            </div>
+          </div>
+          <span class="material-symbols-outlined" style="color:var(--primary)">play_arrow</span>
         </div>
-        <div class="qual-grid">
-          <button type="button" class="qual-btn" data-q="low">Data Saver</button>
-          <button type="button" class="qual-btn" data-q="medium">Medium</button>
-          <button type="button" class="qual-btn active" data-q="high">High</button>
+
+        <div class="subtabs glass">
+          <button type="button" class="subtab active" data-lib="favorites">Liked</button>
+          <button type="button" class="subtab" data-lib="playlists">Playlists</button>
+          <button type="button" class="subtab" data-lib="history">History</button>
+        </div>
+
+        <div id="lib-favorites" class="list"></div>
+        <div id="lib-playlists" hidden>
+          <form id="new-pl-form" class="search-pill glass">
+            <input id="new-pl-input" type="text" placeholder="Create new playlist..." />
+            <button class="btn-pill primary" type="submit" style="padding:6px 12px">Create</button>
+          </form>
+          <div id="playlists-container" class="pl-grid"></div>
+        </div>
+        <div id="lib-history" hidden>
+          <div class="sec-head" style="margin-top:0">
+            <h2>Listening History</h2>
+            <button id="clear-history-btn" type="button" class="btn-pill">Clear</button>
+          </div>
+          <div id="history-list" class="list"></div>
+        </div>
+      </section>
+
+      <!-- 6. PLAYLIST DETAIL -->
+      <section id="tab-playlist" hidden>
+        <div class="np-top">
+          <button type="button" id="pl-back-btn" class="np-circle glass" aria-label="Back to Library">
+            <span class="material-symbols-outlined">arrow_back</span>
+          </button>
+          <span style="font-size:11px;font-weight:700;color:var(--secondary);text-transform:uppercase">Playlist</span>
+          <button type="button" id="pl-del-btn" class="np-circle glass" style="color:var(--danger)" aria-label="Delete playlist">
+            <span class="material-symbols-outlined">delete</span>
+          </button>
+        </div>
+        <div style="text-align:center;margin-bottom:18px">
+          <img id="pl-detail-art" class="art-img" style="width:170px;height:170px;margin-bottom:12px" alt="Playlist cover" />
+          <h1 id="pl-detail-title" class="hero-h1" style="margin-bottom:4px;font-size:22px">Playlist</h1>
+          <div id="pl-detail-meta" class="mono" style="font-size:12px;color:var(--secondary);margin-bottom:14px">0 tracks</div>
+          <div class="action-grid">
+            <button type="button" id="pl-play-all-btn" class="btn-pill primary"><span class="material-symbols-outlined">play_arrow</span>Play All</button>
+            <button type="button" id="pl-add-cur-btn" class="btn-pill glass"><span class="material-symbols-outlined">add</span>Add Current</button>
+          </div>
+        </div>
+        <div id="pl-detail-tracks" class="list"></div>
+      </section>
+
+      <!-- 7. SETTINGS (Strictly NO owner links in public app) -->
+      <section id="tab-settings" hidden>
+        <h1 class="hero-h1" style="font-size:24px">Settings</h1>
+        <div class="card glass" style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+          <div style="display:flex;align-items:center;gap:12px">
+            <div id="profile-avatar" style="width:46px;height:46px;border-radius:9999px;background:var(--primary-solid);display:flex;align-items:center;justify-content:center;font-weight:700;color:#fff">MR</div>
+            <div>
+              <strong id="profile-name" style="display:block;font-size:15px">Music Listener</strong>
+              <span id="profile-handle" style="font-size:12px;color:var(--secondary)">Telegram Connected</span>
+            </div>
+          </div>
+          <span style="padding:4px 10px;border-radius:9999px;background:rgba(124,58,237,0.28);color:var(--primary);font-size:11px;font-weight:700">Listener</span>
+        </div>
+
+        <div class="setting-row glass">
+          <div><strong>Appearance</strong><div style="font-size:12px;color:var(--dim)">Midnight Aurora or Light mode</div></div>
+          <button id="theme-toggle-btn" type="button" class="btn-pill">Dark</button>
+        </div>
+        <div class="setting-row glass">
+          <div><strong>Dynamic Aurora Glow</strong><div style="font-size:12px;color:var(--dim)">Ambient gradient orbs behind glass panels</div></div>
+          <button id="aurora-toggle-btn" type="button" class="btn-pill">ON</button>
+        </div>
+        <div class="setting-row glass">
+          <div><strong>Reduced Motion</strong><div style="font-size:12px;color:var(--dim)">Minimize waveform &amp; orb animations</div></div>
+          <button id="motion-toggle-btn" type="button" class="btn-pill">OFF</button>
+        </div>
+
+        <div class="card glass">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <strong>Streaming Quality</strong>
+            <span id="quality-label" class="mono" style="font-size:12px;color:var(--primary)">Best Stream</span>
+          </div>
+          <div class="qual-grid">
+            <button type="button" class="qual-btn" data-q="low">64k Saver</button>
+            <button type="button" class="qual-btn" data-q="medium">128k Std</button>
+            <button type="button" class="qual-btn active" data-q="high">Best Stream</button>
+          </div>
+        </div>
+
+        <div class="setting-row glass">
+          <div><strong>Autoplay Radio</strong><div style="font-size:12px;color:var(--dim)">Continue with related tracks automatically</div></div>
+          <button id="autoplay-toggle-btn" type="button" class="btn-pill">ON</button>
+        </div>
+        <div class="setting-row glass">
+          <div><strong>Clear Personal History</strong><div style="font-size:12px;color:var(--dim)">Remove playback &amp; search history</div></div>
+          <button id="settings-clear-btn" type="button" class="btn-pill">Clear</button>
+        </div>
+      </section>
+    </main>
+
+    <!-- DESKTOP RIGHT PANEL: LIVE NOW PLAYING + UP NEXT -->
+    <aside class="desk-right glass">
+      <div style="font-size:11px;font-weight:700;color:var(--primary);text-transform:uppercase">Now Playing</div>
+      <div style="display:flex;align-items:center;gap:12px">
+        <img id="desk-art" class="thumb" style="width:58px;height:58px;border-radius:14px" alt="" />
+        <div class="track-txt" style="flex:1">
+          <strong id="desk-title">No track active</strong>
+          <span id="desk-artist">Choose a song to begin</span>
         </div>
       </div>
-
-      <div class="setting-row glass">
-        <div><strong>Autoplay Radio</strong><div style="font-size:12px;color:var(--dim)">Continue with related tracks automatically</div></div>
-        <button id="autoplay-toggle-btn" type="button" class="btn-pill">ON</button>
+      <div style="display:flex;gap:8px">
+        <button type="button" class="btn-pill glass" id="desk-prev-btn" style="flex:1"><span class="material-symbols-outlined">skip_previous</span></button>
+        <button type="button" class="btn-pill primary" id="desk-play-btn" style="flex:1.4"><span id="desk-play-icon" class="material-symbols-outlined">play_arrow</span></button>
+        <button type="button" class="btn-pill glass" id="desk-next-btn" style="flex:1"><span class="material-symbols-outlined">skip_next</span></button>
       </div>
+      <button type="button" class="btn-pill soft" id="desk-send-btn"><span class="material-symbols-outlined">send</span>Send to Chat</button>
+      <div class="sec-head" style="margin:6px 0 2px"><h2 style="font-size:14px">Up Next</h2></div>
+      <div id="desk-queue-list" class="list" style="max-height:360px;overflow-y:auto"></div>
+    </aside>
+  </div>
 
-      <div class="setting-row glass">
-        <div><strong>Clear Personal History</strong><div style="font-size:12px;color:var(--dim)">Remove playback &amp; search history</div></div>
-        <button id="settings-clear-btn" type="button" class="btn-pill">Clear</button>
+  <!-- SEND TO CHAT GLASS SHEET -->
+  <div id="send-sheet" class="sheet-backdrop" hidden>
+    <div class="sheet-panel">
+      <div style="width:40px;height:4px;border-radius:999px;background:var(--dim);margin:0 auto"></div>
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <strong style="font-size:16px">Send to Telegram Chat</strong>
+        <button type="button" id="close-send-sheet" class="mini-btn"><span class="material-symbols-outlined">close</span></button>
       </div>
+      <div id="send-track-label" style="font-size:13px;color:var(--muted)"></div>
+      <button type="button" id="send-to-bot-btn" class="btn-pill primary" style="padding:12px">
+        <span class="material-symbols-outlined">audio_file</span>Send Audio File to Bot Chat
+      </button>
+      <button type="button" id="send-inline-picker-btn" class="btn-pill soft" style="padding:12px">
+        <span class="material-symbols-outlined">share</span>Choose Telegram Chat / Group
+      </button>
+    </div>
+  </div>
 
-      <div id="owner-link-row" class="setting-row glass" hidden>
-        <div><strong>Owner Console</strong><div style="font-size:12px;color:var(--dim)">Live analytics, user moderation &amp; controls</div></div>
-        <a href="/owner" class="btn-pill primary" style="text-decoration:none">Open</a>
+  <!-- UP NEXT QUICK SHEET (On Now Playing) -->
+  <div id="up-next-sheet" class="sheet-backdrop" hidden>
+    <div class="sheet-panel">
+      <div style="width:40px;height:4px;border-radius:999px;background:var(--dim);margin:0 auto"></div>
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <strong style="font-size:16px">Up Next</strong>
+        <button type="button" id="close-upnext-sheet" class="mini-btn"><span class="material-symbols-outlined">close</span></button>
       </div>
-    </section>
-  </main>
+      <div id="sheet-queue-list" class="list"></div>
+    </div>
+  </div>
 
-  <!-- PERSISTENT FLOATING MINI PLAYER + FLOATING GLASS DOCK -->
+  <!-- MOBILE FLOATING MINI PLAYER + GLASS DOCK -->
   <div class="dock-wrap">
     <div id="mini-player" class="mini-player" hidden>
       <div class="mini-inner">
         <div class="track-main" id="mini-open-player">
           <img id="mini-art" class="thumb" style="width:42px;height:42px" alt="" />
-          <div class="track-txt">
-            <strong id="mini-title">Music by Relax</strong>
-            <span id="mini-artist">Tap to expand player</span>
-          </div>
+          <div class="track-txt"><strong id="mini-title">Music by Relax</strong><span id="mini-artist">Tap to expand player</span></div>
         </div>
         <div class="row-actions">
           <button id="mini-play-btn" type="button" class="btn-pill primary" style="width:38px;height:38px;padding:0" aria-label="Play or pause">
             <span id="mini-play-icon" class="material-symbols-outlined">play_arrow</span>
           </button>
-          <button id="mini-next-btn" type="button" class="mini-btn" aria-label="Next track">
-            <span class="material-symbols-outlined">skip_next</span>
-          </button>
+          <button id="mini-next-btn" type="button" class="mini-btn" aria-label="Next track"><span class="material-symbols-outlined">skip_next</span></button>
         </div>
       </div>
-      <div class="mini-progress-track">
-        <div id="mini-progress-fill" class="mini-progress-fill"></div>
-      </div>
+      <div class="mini-progress-track"><div id="mini-progress-fill" class="mini-progress-fill"></div></div>
     </div>
 
     <nav class="dock-nav" aria-label="Primary navigation">
@@ -704,6 +724,7 @@
         "<circle cx='200' cy='200' r='22' fill='#d2bbff'/></svg>"
       );
 
+      const QUALITY_NAMES = { high: "Best Stream (M4A/MP3)", medium: "Standard (<=128 kbps)", low: "Data Saver (<=64 kbps)" };
       const audio = document.getElementById("audio");
       const shell = document.getElementById("app-shell");
       const headerStatus = document.getElementById("header-status");
@@ -712,6 +733,8 @@
       const state = {
         currentTrack: null,
         streamUrl: "",
+        botUsername: "",
+        features: { recommendations: true, send_to_chat: true },
         prefs: { theme: "dark", autoplay: true, shuffle: false, repeat_mode: "off", quality: "high", volume: 90 },
         isFavorite: false,
         queue: [],
@@ -719,7 +742,10 @@
         favorites: [],
         playlists: [],
         recentSearches: [],
-        isOwner: false,
+        lastSearchResults: [],
+        searchFilter: "all",
+        activePlaylistId: null,
+        pendingShareTrack: null,
         playSeq: 0,
         activeAbort: null,
         isSeeking: false,
@@ -742,7 +768,7 @@
         toastEl.textContent = msg;
         toastEl.hidden = false;
         clearTimeout(showToast._t);
-        showToast._t = setTimeout(() => { toastEl.hidden = true; }, 2600);
+        showToast._t = setTimeout(() => { toastEl.hidden = true; }, 2800);
       }
 
       function haptic() {
@@ -769,10 +795,10 @@
 
       function switchTab(tabName) {
         state.activeTab = tabName;
-        ["home", "search", "player", "queue", "library", "settings"].forEach(name => {
+        ["home", "search", "player", "queue", "library", "playlist", "settings"].forEach(name => {
           document.getElementById("tab-" + name).hidden = name !== tabName;
         });
-        document.querySelectorAll(".dock-nav button").forEach(btn => {
+        document.querySelectorAll(".dock-nav button, #desk-nav button").forEach(btn => {
           btn.classList.toggle("active", btn.dataset.tab === tabName);
         });
         document.getElementById("mini-player").hidden = !state.currentTrack || tabName === "player";
@@ -838,10 +864,8 @@
         }
         const span = document.createElement("span");
         span.textContent = track.artist + (track.duration ? " • " + fmt(track.duration) : "");
-        txt.appendChild(strong);
-        txt.appendChild(span);
-        main.appendChild(img);
-        main.appendChild(txt);
+        txt.appendChild(strong); txt.appendChild(span);
+        main.appendChild(img); main.appendChild(txt);
         main.onclick = onMainClick;
         row.appendChild(main);
         if (actionsFrag) {
@@ -863,11 +887,70 @@
         return b;
       }
 
+      function openSendSheet(track) {
+        if (!track) return;
+        if (!state.features.send_to_chat) {
+          showToast("Send to Chat is temporarily disabled.");
+          return;
+        }
+        state.pendingShareTrack = track;
+        document.getElementById("send-track-label").textContent = `${track.title} — ${track.artist}`;
+        document.getElementById("send-inline-picker-btn").hidden = !(tg && typeof tg.switchInlineQuery === "function");
+        document.getElementById("send-sheet").hidden = false;
+      }
+
+      function openPlaylistDetail(playlistId) {
+        state.activePlaylistId = playlistId;
+        renderPlaylistDetail();
+        switchTab("playlist");
+      }
+
+      function renderPlaylistDetail() {
+        const pl = state.playlists.find(p => p.id === state.activePlaylistId);
+        if (!pl) return;
+        const tracks = pl.tracks || [];
+        const totalDur = tracks.reduce((acc, t) => acc + (t.duration || 0), 0);
+        document.getElementById("pl-detail-title").textContent = pl.name;
+        document.getElementById("pl-detail-art").src = (tracks[0] && tracks[0].thumbnail) || FALLBACK_ART;
+        document.getElementById("pl-detail-meta").textContent = `${tracks.length} tracks • ${fmt(totalDur)} • ${QUALITY_NAMES[state.prefs.quality] || "Stream"}`;
+        const list = document.getElementById("pl-detail-tracks");
+        list.innerHTML = "";
+        if (!tracks.length) {
+          list.innerHTML = `<div class="card glass" style="text-align:center;color:var(--muted);font-size:13px">Playlist is empty. Tap Add Current while playing a song.</div>`;
+          return;
+        }
+        tracks.forEach(tr => {
+          const box = document.createDocumentFragment();
+          box.appendChild(iconBtn("send", "Send to chat", () => openSendSheet(tr)));
+          box.appendChild(iconBtn("close", "Remove from playlist", () => removeTrackFromPlaylist(pl.id, tr.track_id)));
+          list.appendChild(makeTrackRow(tr, box, () => playTrack(tr)));
+        });
+      }
+
+      function renderSearchResults() {
+        const out = document.getElementById("search-results");
+        out.innerHTML = "";
+        const items = state.lastSearchResults.filter(t => state.searchFilter === "all" || (t.webpage_url || "").includes("soundcloud.com"));
+        if (!items.length && state.lastSearchResults.length) {
+          out.innerHTML = `<div class="card glass" style="text-align:center;color:var(--muted)">No Instant Stream matches. Switch to All Results.</div>`;
+          return;
+        }
+        items.forEach(t => {
+          const box = document.createDocumentFragment();
+          box.appendChild(iconBtn("send", "Send to chat", () => openSendSheet(t)));
+          box.appendChild(iconBtn("playlist_add", "Add to queue", () => addToQueue(t)));
+          out.appendChild(makeTrackRow(t, box, () => playTrack(t)));
+        });
+      }
+
       function renderAll() {
         applyTheme(state.prefs.theme);
         syncVisualFlags();
+        const qLabel = QUALITY_NAMES[state.prefs.quality] || "Best Stream";
         document.getElementById("autoplay-toggle-btn").textContent = state.prefs.autoplay ? "ON" : "OFF";
-        document.getElementById("quality-label").textContent = state.prefs.quality.toUpperCase();
+        document.getElementById("quality-label").textContent = qLabel;
+        document.getElementById("np-quality-badge").textContent = `${qLabel}`;
+        document.getElementById("desk-quality-note").textContent = `Active tier: ${qLabel}`;
         document.querySelectorAll(".qual-btn").forEach(b => b.classList.toggle("active", b.dataset.q === state.prefs.quality));
         document.getElementById("shuffle-btn").classList.toggle("active", state.prefs.shuffle);
         const rep = state.prefs.repeat_mode;
@@ -875,7 +958,6 @@
         document.getElementById("repeat-icon").textContent = rep === "one" ? "repeat_one" : "repeat";
         document.getElementById("vol-slider").value = String(state.prefs.volume);
         audio.volume = state.prefs.volume / 100;
-        document.getElementById("owner-link-row").hidden = !state.isOwner;
 
         const t = state.currentTrack;
         if (t) {
@@ -892,26 +974,43 @@
           document.getElementById("mini-title").textContent = t.title;
           document.getElementById("mini-artist").textContent = t.artist;
           document.getElementById("mini-art").src = t.thumbnail || FALLBACK_ART;
+          document.getElementById("desk-title").textContent = t.title;
+          document.getElementById("desk-artist").textContent = t.artist;
+          document.getElementById("desk-art").src = t.thumbnail || FALLBACK_ART;
           document.getElementById("mini-player").hidden = state.activeTab === "player";
         } else {
           document.getElementById("continue-card").hidden = true;
           document.getElementById("mini-player").hidden = true;
+          document.getElementById("desk-art").src = FALLBACK_ART;
         }
 
         document.getElementById("queue-count").textContent = String(state.queue.length);
-        const qList = document.getElementById("queue-list");
-        qList.innerHTML = "";
-        if (!state.queue.length) {
-          qList.innerHTML = `<div class="card glass" style="text-align:center;color:var(--muted);font-size:13px">Queue is empty. Play a song or tap Refresh Mix.</div>`;
-        } else {
-          state.queue.forEach((item, idx) => {
-            const box = document.createDocumentFragment();
-            box.appendChild(iconBtn("arrow_upward", "Move up", () => moveQueue(item.queue_item_id, "up")));
-            box.appendChild(iconBtn("arrow_downward", "Move down", () => moveQueue(item.queue_item_id, "down")));
-            box.appendChild(iconBtn("close", "Remove", () => removeQueue(item.queue_item_id)));
-            qList.appendChild(makeTrackRow(item, box, () => playQueueIndex(idx)));
-          });
-        }
+        document.getElementById("np-upnext-preview").textContent = state.queue[0]
+          ? `${state.queue[0].title} • ${state.queue[0].artist}`
+          : "Queue empty — Autoplay adds related tracks";
+        ["queue-list", "sheet-queue-list", "desk-queue-list"].forEach(id => {
+          const el = document.getElementById(id);
+          el.innerHTML = "";
+          if (!state.queue.length) {
+            el.innerHTML = `<div class="card glass" style="text-align:center;color:var(--muted);font-size:13px">Queue is empty.</div>`;
+          } else {
+            state.queue.forEach((item, idx) => {
+              const box = document.createDocumentFragment();
+              if (id === "queue-list") {
+                box.appendChild(iconBtn("arrow_upward", "Move up", () => moveQueue(item.queue_item_id, "up")));
+                box.appendChild(iconBtn("arrow_downward", "Move down", () => moveQueue(item.queue_item_id, "down")));
+                box.appendChild(iconBtn("send", "Send to chat", () => openSendSheet(item)));
+                box.appendChild(iconBtn("close", "Remove", () => removeQueue(item.queue_item_id)));
+              } else {
+                box.appendChild(iconBtn("close", "Remove", () => removeQueue(item.queue_item_id)));
+              }
+              el.appendChild(makeTrackRow(item, box, () => {
+                document.getElementById("up-next-sheet").hidden = true;
+                playQueueIndex(idx);
+              }));
+            });
+          }
+        });
 
         document.getElementById("liked-count-label").textContent = `${state.favorites.length} tracks`;
         const favList = document.getElementById("lib-favorites");
@@ -927,35 +1026,31 @@
         const plWrap = document.getElementById("playlists-container");
         plWrap.innerHTML = "";
         if (!state.playlists.length) {
-          plWrap.innerHTML = `<div class="card glass" style="text-align:center;color:var(--muted);font-size:13px">Create your first playlist above.</div>`;
+          plWrap.innerHTML = `<div class="card glass" style="grid-column:1/-1;text-align:center;color:var(--muted);font-size:13px">Create your first playlist above.</div>`;
         } else {
           state.playlists.forEach(pl => {
             const card = document.createElement("div");
-            card.className = "card glass";
-            const head = document.createElement("div");
-            head.className = "sec-head";
-            head.style.margin = "0";
-            head.innerHTML = `<h2 style="font-size:15px">${pl.name.replace(/</g, "&lt;")} <span class="mono" style="font-size:12px;color:var(--dim)">(${pl.tracks.length})</span></h2>`;
-            const btns = document.createElement("div");
-            btns.style.display = "flex";
-            btns.style.gap = "6px";
-            const playB = document.createElement("button");
-            playB.type = "button"; playB.className = "btn-pill primary"; playB.textContent = "Play";
-            playB.onclick = () => playPlaylist(pl.id);
-            const delB = document.createElement("button");
-            delB.type = "button"; delB.className = "btn-pill"; delB.textContent = "Delete";
-            delB.onclick = () => deletePlaylist(pl.id);
-            btns.appendChild(playB); btns.appendChild(delB);
-            head.appendChild(btns);
-            card.appendChild(head);
+            card.className = "pl-card glass";
+            const img = document.createElement("img");
+            img.src = (pl.tracks[0] && pl.tracks[0].thumbnail) || FALLBACK_ART;
+            img.style.cssText = "width:100%;aspect-ratio:1/1;border-radius:12px;object-fit:cover";
+            const name = document.createElement("strong");
+            name.style.cssText = "font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis";
+            name.textContent = pl.name;
+            const meta = document.createElement("span");
+            meta.className = "mono";
+            meta.style.cssText = "font-size:11px;color:var(--muted)";
+            meta.textContent = `${pl.tracks.length} songs`;
+            card.appendChild(img); card.appendChild(name); card.appendChild(meta);
+            card.onclick = () => openPlaylistDetail(pl.id);
             plWrap.appendChild(card);
           });
         }
+        if (state.activeTab === "playlist") renderPlaylistDetail();
 
         const histList = document.getElementById("history-list");
         const homeRecent = document.getElementById("home-recent");
-        histList.innerHTML = "";
-        homeRecent.innerHTML = "";
+        histList.innerHTML = ""; homeRecent.innerHTML = "";
         state.history.forEach((item, i) => {
           histList.appendChild(makeTrackRow(item, iconBtn("playlist_add", "Queue", () => addToQueue(item)), () => playTrack(item)));
           if (i < 5) homeRecent.appendChild(makeTrackRow(item, iconBtn("playlist_add", "Queue", () => addToQueue(item)), () => playTrack(item)));
@@ -966,9 +1061,7 @@
         const searchSeeds = state.recentSearches.length ? state.recentSearches : ["Arijit Singh", "Bollywood Chill", "90s Gold", "Lo-Fi Relax", "Sufi Nights"];
         searchSeeds.forEach(q => {
           const c = document.createElement("button");
-          c.type = "button";
-          c.className = "chip glass";
-          c.textContent = q;
+          c.type = "button"; c.className = "chip glass"; c.textContent = q;
           c.onclick = () => { document.getElementById("search-input").value = q; runSearch(q); };
           rs.appendChild(c);
         });
@@ -976,6 +1069,8 @@
 
       function applyStatePayload(data, autoStart = false, resumePos = 0) {
         if (data.preferences) state.prefs = data.preferences;
+        if (data.features) state.features = data.features;
+        if (data.bot_username) state.botUsername = data.bot_username;
         if (data.session) {
           state.currentTrack = data.session.current_track;
           state.queue = data.session.queue || [];
@@ -986,7 +1081,6 @@
         if (data.playlists) state.playlists = data.playlists;
         if (data.recent_searches) state.recentSearches = data.recent_searches;
         if (data.user) {
-          state.isOwner = Boolean(data.user.is_owner);
           const fn = data.user.first_name || "Listener";
           document.getElementById("home-greeting").textContent = `Welcome back, ${fn}`;
           document.getElementById("profile-name").textContent = fn;
@@ -995,8 +1089,9 @@
         }
         if (data.announcement) {
           const b = document.getElementById("announcement-banner");
-          b.textContent = data.announcement;
-          b.hidden = false;
+          b.textContent = data.announcement; b.hidden = false;
+        } else {
+          document.getElementById("announcement-banner").hidden = true;
         }
         if (data.stream_url) {
           const changed = state.streamUrl !== data.stream_url;
@@ -1033,9 +1128,7 @@
             });
           }
           await loadHome();
-        } catch (err) {
-          showToast(err.message);
-        }
+        } catch (err) { showToast(err.message); }
       }
 
       async function loadHome() {
@@ -1048,9 +1141,7 @@
             : ["Arijit Singh", "Chill Lo-Fi", "Bollywood Hits", "Punjabi Relax", "Atif Aslam", "90s Classics"];
           discoverChips.forEach(a => {
             const c = document.createElement("button");
-            c.type = "button";
-            c.className = "chip glass";
-            c.textContent = a;
+            c.type = "button"; c.className = "chip glass"; c.textContent = a;
             c.onclick = () => { switchTab("search"); document.getElementById("search-input").value = a; runSearch(a); };
             artistsEl.appendChild(c);
           });
@@ -1060,9 +1151,7 @@
           if (!recs.length) {
             recsEl.innerHTML = `<div class="card glass" style="text-align:center;color:var(--muted);font-size:13px">Tap any mood chip above or open Search to start your Music by Relax radio mix.</div>`;
           } else {
-            recs.forEach(t => {
-              recsEl.appendChild(makeTrackRow(t, iconBtn("playlist_add", "Queue", () => addToQueue(t)), () => playTrack(t)));
-            });
+            recs.forEach(t => recsEl.appendChild(makeTrackRow(t, iconBtn("playlist_add", "Queue", () => addToQueue(t)), () => playTrack(t))));
           }
         } catch (_) {}
       }
@@ -1070,21 +1159,19 @@
       async function runSearch(query) {
         const sk = document.getElementById("search-skeleton");
         const out = document.getElementById("search-results");
-        sk.hidden = false;
-        out.innerHTML = "";
+        sk.hidden = false; out.innerHTML = "";
         try {
           const data = await api("/api/me/search?q=" + encodeURIComponent(query));
           state.recentSearches = data.recent_searches || state.recentSearches;
+          state.lastSearchResults = data.results || [];
           renderAll();
-          (data.results || []).forEach(t => {
-            out.appendChild(makeTrackRow(t, iconBtn("playlist_add", "Add to queue", () => addToQueue(t)), () => playTrack(t)));
-          });
-          if (!(data.results || []).length) out.innerHTML = `<div class="card glass" style="text-align:center;color:var(--muted)">No tracks found.</div>`;
-        } catch (err) {
-          showToast(err.message);
-        } finally {
-          sk.hidden = true;
-        }
+          if (!state.lastSearchResults.length) {
+            out.innerHTML = `<div class="card glass" style="text-align:center;color:var(--muted)">No tracks found.</div>`;
+          } else {
+            renderSearchResults();
+          }
+        } catch (err) { showToast(err.message); }
+        finally { sk.hidden = true; }
       }
 
       async function guardedPlaybackRequest(fn, openPlayer = true) {
@@ -1103,80 +1190,71 @@
         }
       }
 
-      function playTrack(track) {
-        haptic();
-        state.autoSkipCount = 0;
-        guardedPlaybackRequest((signal) => api("/api/me/play", { method: "POST", body: { track }, signal }));
-      }
-      function playNext() {
-        haptic();
-        state.autoSkipCount = 0;
-        guardedPlaybackRequest((signal) => api("/api/me/next", { method: "POST", signal }), state.activeTab === "player");
-      }
-      function playPrevious() {
-        haptic();
-        state.autoSkipCount = 0;
-        guardedPlaybackRequest((signal) => api("/api/me/previous", { method: "POST", signal }), state.activeTab === "player");
-      }
-      function playQueueIndex(idx) {
-        haptic();
-        state.autoSkipCount = 0;
-        guardedPlaybackRequest((signal) => api("/api/me/queue/play-index", { method: "POST", body: { index: idx }, signal }));
-      }
+      function playTrack(track) { haptic(); state.autoSkipCount = 0; guardedPlaybackRequest((s) => api("/api/me/play", { method: "POST", body: { track }, signal: s })); }
+      function playNext() { haptic(); state.autoSkipCount = 0; guardedPlaybackRequest((s) => api("/api/me/next", { method: "POST", signal: s }), state.activeTab === "player"); }
+      function playPrevious() { haptic(); state.autoSkipCount = 0; guardedPlaybackRequest((s) => api("/api/me/previous", { method: "POST", signal: s }), state.activeTab === "player"); }
+      function playQueueIndex(idx) { haptic(); state.autoSkipCount = 0; guardedPlaybackRequest((s) => api("/api/me/queue/play-index", { method: "POST", body: { index: idx }, signal: s })); }
 
       async function addToQueue(track) {
         haptic();
         try {
           const data = await api("/api/me/queue/add", { method: "POST", body: { track } });
-          state.queue = data.queue;
-          renderAll();
-          showToast("Added to queue");
+          state.queue = data.queue; renderAll(); showToast("Added to queue");
         } catch (err) { showToast(err.message); }
       }
-      async function moveQueue(id, dir) {
-        const data = await api("/api/me/queue/move", { method: "POST", body: { queue_item_id: id, direction: dir } });
-        state.queue = data.queue;
-        renderAll();
-      }
-      async function removeQueue(id) {
-        const data = await api("/api/me/queue/" + id, { method: "DELETE" });
-        state.queue = data.queue;
-        renderAll();
-      }
-      async function playPlaylist(id) {
-        guardedPlaybackRequest((signal) => api(`/api/me/playlists/${id}/play`, { method: "POST", signal }));
-      }
-      async function deletePlaylist(id) {
-        const data = await api(`/api/me/playlists/${id}`, { method: "DELETE" });
-        state.playlists = data.playlists;
-        renderAll();
-      }
+      async function moveQueue(id, dir) { const d = await api("/api/me/queue/move", { method: "POST", body: { queue_item_id: id, direction: dir } }); state.queue = d.queue; renderAll(); }
+      async function removeQueue(id) { const d = await api("/api/me/queue/" + id, { method: "DELETE" }); state.queue = d.queue; renderAll(); }
+      async function playPlaylist(id) { guardedPlaybackRequest((s) => api(`/api/me/playlists/${id}/play`, { method: "POST", signal: s })); }
+      async function deletePlaylist(id) { const d = await api(`/api/me/playlists/${id}`, { method: "DELETE" }); state.playlists = d.playlists; state.activePlaylistId = null; switchTab("library"); renderAll(); }
+      async function removeTrackFromPlaylist(pid, tid) { const d = await api(`/api/me/playlists/${pid}/tracks/${tid}`, { method: "DELETE" }); state.playlists = d.playlists; renderAll(); }
 
-      document.querySelectorAll(".dock-nav button").forEach(b => b.onclick = () => switchTab(b.dataset.tab));
+      document.querySelectorAll(".dock-nav button, #desk-nav button").forEach(b => b.onclick = () => switchTab(b.dataset.tab));
       document.getElementById("header-queue-btn").onclick = () => switchTab("queue");
       document.getElementById("np-collapse-btn").onclick = () => switchTab("home");
       document.getElementById("np-open-queue-btn").onclick = () => switchTab("queue");
       document.getElementById("mini-open-player").onclick = () => switchTab("player");
-      document.getElementById("liked-hero-card").onclick = () => {
-        if (state.favorites.length) playTrack(state.favorites[0]);
+      document.getElementById("pl-back-btn").onclick = () => switchTab("library");
+      document.getElementById("pl-play-all-btn").onclick = () => { if (state.activePlaylistId) playPlaylist(state.activePlaylistId); };
+      document.getElementById("pl-del-btn").onclick = () => { if (state.activePlaylistId) deletePlaylist(state.activePlaylistId); };
+      document.getElementById("pl-add-cur-btn").onclick = async () => {
+        if (!state.currentTrack || !state.activePlaylistId) return showToast("Play a track first");
+        const r = await api(`/api/me/playlists/${state.activePlaylistId}/add`, { method: "POST", body: { track: state.currentTrack } });
+        state.playlists = r.playlists; renderAll(); showToast("Added to playlist");
+      };
+      document.getElementById("expand-queue-sheet-btn").onclick = () => { document.getElementById("up-next-sheet").hidden = false; };
+      document.getElementById("close-upnext-sheet").onclick = () => { document.getElementById("up-next-sheet").hidden = true; };
+      document.getElementById("close-send-sheet").onclick = () => { document.getElementById("send-sheet").hidden = true; };
+      document.getElementById("send-to-bot-btn").onclick = async () => {
+        if (!state.pendingShareTrack) return;
+        document.getElementById("send-sheet").hidden = true;
+        showToast("Sending audio to Telegram chat...");
+        try {
+          await api("/api/me/send/" + state.pendingShareTrack.track_id, { method: "POST" });
+          showToast("Audio sent to Telegram chat!");
+        } catch (err) { showToast(err.message); }
+      };
+      document.getElementById("send-inline-picker-btn").onclick = () => {
+        if (!state.pendingShareTrack || !(tg && tg.switchInlineQuery)) return;
+        document.getElementById("send-sheet").hidden = true;
+        tg.switchInlineQuery(state.pendingShareTrack.title, ["users", "groups", "channels"]);
       };
 
+      document.getElementById("liked-hero-card").onclick = () => { if (state.favorites.length) playTrack(state.favorites[0]); };
       document.querySelectorAll(".subtab").forEach(b => b.onclick = () => {
         document.querySelectorAll(".subtab").forEach(x => x.classList.remove("active"));
         b.classList.add("active");
-        ["favorites", "playlists", "history"].forEach(k => {
-          document.getElementById("lib-" + k).hidden = k !== b.dataset.lib;
-        });
+        ["favorites", "playlists", "history"].forEach(k => { document.getElementById("lib-" + k).hidden = k !== b.dataset.lib; });
+      });
+      document.querySelectorAll("#search-filter-chips button").forEach(b => b.onclick = () => {
+        document.querySelectorAll("#search-filter-chips button").forEach(x => x.classList.remove("active"));
+        b.classList.add("active"); state.searchFilter = b.dataset.sf; renderSearchResults();
       });
 
       document.getElementById("home-search-shortcut").onsubmit = (e) => {
         e.preventDefault();
         const q = document.getElementById("home-search-input").value.trim();
         switchTab("search");
-        if (q) {
-          document.getElementById("search-input").value = q;
-          runSearch(q);
-        }
+        if (q) { document.getElementById("search-input").value = q; runSearch(q); }
       };
       document.getElementById("search-form").onsubmit = (e) => {
         e.preventDefault();
@@ -1187,19 +1265,19 @@
       document.getElementById("continue-play-btn").onclick = () => { switchTab("player"); if (state.streamUrl) audio.play().catch(() => {}); };
       document.getElementById("continue-row").onclick = () => switchTab("player");
 
-      const togglePlay = () => {
-        haptic();
-        if (!state.currentTrack) return;
-        if (audio.paused) audio.play().catch(() => {});
-        else audio.pause();
-      };
+      const togglePlay = () => { haptic(); if (!state.currentTrack) return; if (audio.paused) audio.play().catch(() => {}); else audio.pause(); };
       document.getElementById("play-btn").onclick = togglePlay;
       document.getElementById("mini-play-btn").onclick = togglePlay;
+      document.getElementById("desk-play-btn").onclick = togglePlay;
       document.getElementById("next-btn").onclick = playNext;
       document.getElementById("mini-next-btn").onclick = playNext;
+      document.getElementById("desk-next-btn").onclick = playNext;
       document.getElementById("prev-btn").onclick = playPrevious;
+      document.getElementById("desk-prev-btn").onclick = playPrevious;
       document.getElementById("seek-back-btn").onclick = () => { audio.currentTime = Math.max(0, audio.currentTime - 10); };
       document.getElementById("seek-fwd-btn").onclick = () => { audio.currentTime = Math.min(audio.duration || 0, audio.currentTime + 10); };
+      document.getElementById("send-chat-btn").onclick = () => openSendSheet(state.currentTrack);
+      document.getElementById("desk-send-btn").onclick = () => openSendSheet(state.currentTrack);
 
       const seekSl = document.getElementById("seek-slider");
       seekSl.oninput = () => { state.isSeeking = true; updateSlider(Number(seekSl.value), audio.duration || 0); };
@@ -1207,44 +1285,22 @@
 
       const volSl = document.getElementById("vol-slider");
       volSl.oninput = () => {
-        const v = Number(volSl.value);
-        audio.volume = v / 100;
-        audio.muted = v === 0;
+        const v = Number(volSl.value); audio.volume = v / 100; audio.muted = v === 0;
         document.getElementById("vol-icon").textContent = audio.muted ? "volume_off" : "volume_up";
       };
       volSl.onchange = () => api("/api/me/preferences", { method: "POST", body: { volume: Number(volSl.value) } }).catch(() => {});
-      document.getElementById("mute-btn").onclick = () => {
-        audio.muted = !audio.muted;
-        document.getElementById("vol-icon").textContent = audio.muted ? "volume_off" : "volume_up";
-      };
+      document.getElementById("mute-btn").onclick = () => { audio.muted = !audio.muted; document.getElementById("vol-icon").textContent = audio.muted ? "volume_off" : "volume_up"; };
 
-      document.getElementById("shuffle-btn").onclick = async () => {
-        const data = await api("/api/me/preferences", { method: "POST", body: { shuffle: !state.prefs.shuffle } });
-        state.prefs = data.preferences;
-        renderAll();
-      };
+      document.getElementById("shuffle-btn").onclick = async () => { const d = await api("/api/me/preferences", { method: "POST", body: { shuffle: !state.prefs.shuffle } }); state.prefs = d.preferences; renderAll(); };
       document.getElementById("repeat-btn").onclick = async () => {
-        const order = ["off", "all", "one"];
-        const nxt = order[(order.indexOf(state.prefs.repeat_mode) + 1) % order.length];
-        const data = await api("/api/me/preferences", { method: "POST", body: { repeat_mode: nxt } });
-        state.prefs = data.preferences;
-        renderAll();
+        const order = ["off", "all", "one"]; const nxt = order[(order.indexOf(state.prefs.repeat_mode) + 1) % order.length];
+        const d = await api("/api/me/preferences", { method: "POST", body: { repeat_mode: nxt } }); state.prefs = d.preferences; renderAll();
       };
       document.getElementById("fav-btn").onclick = async () => {
         if (!state.currentTrack) return;
-        const data = await api("/api/me/favorite", { method: "POST", body: { track: state.currentTrack } });
-        state.isFavorite = data.is_favorite;
-        state.favorites = data.favorites;
-        renderAll();
+        const d = await api("/api/me/favorite", { method: "POST", body: { track: state.currentTrack } });
+        state.isFavorite = d.is_favorite; state.favorites = d.favorites; renderAll();
         showToast(state.isFavorite ? "Added to Liked Songs" : "Removed from Liked Songs");
-      };
-      document.getElementById("send-chat-btn").onclick = async () => {
-        if (!state.currentTrack) return;
-        showToast("Sending audio to Telegram chat...");
-        try {
-          await api("/api/me/send/" + state.currentTrack.track_id, { method: "POST" });
-          showToast("Audio sent to Telegram chat!");
-        } catch (err) { showToast(err.message); }
       };
       document.getElementById("add-pl-btn").onclick = async () => {
         if (!state.currentTrack) return;
@@ -1252,89 +1308,41 @@
         if (!pl) {
           const name = prompt("Create a playlist name:", "My Mix");
           if (!name) return;
-          const res = await api("/api/me/playlists", { method: "POST", body: { name } });
-          state.playlists = res.playlists;
-          pl = state.playlists[0];
+          const r = await api("/api/me/playlists", { method: "POST", body: { name } }); state.playlists = r.playlists; pl = state.playlists[0];
         }
-        const res = await api(`/api/me/playlists/${pl.id}/add`, { method: "POST", body: { track: state.currentTrack } });
-        state.playlists = res.playlists;
-        renderAll();
-        showToast("Saved to " + pl.name);
+        const r = await api(`/api/me/playlists/${pl.id}/add`, { method: "POST", body: { track: state.currentTrack } });
+        state.playlists = r.playlists; renderAll(); showToast("Saved to " + pl.name);
       };
       document.getElementById("new-pl-form").onsubmit = async (e) => {
         e.preventDefault();
-        const inp = document.getElementById("new-pl-input");
-        if (!inp.value.trim()) return;
-        const res = await api("/api/me/playlists", { method: "POST", body: { name: inp.value.trim() } });
-        inp.value = "";
-        state.playlists = res.playlists;
-        renderAll();
+        const inp = document.getElementById("new-pl-input"); if (!inp.value.trim()) return;
+        const r = await api("/api/me/playlists", { method: "POST", body: { name: inp.value.trim() } });
+        inp.value = ""; state.playlists = r.playlists; renderAll();
       };
-      document.getElementById("regen-queue-btn").onclick = async () => {
-        const res = await api("/api/me/queue/regenerate", { method: "POST" });
-        state.queue = res.queue;
-        renderAll();
-        showToast("Recommendations refreshed");
-      };
-      document.getElementById("clear-queue-btn").onclick = async () => {
-        await api("/api/me/queue/clear", { method: "POST" });
-        state.queue = [];
-        renderAll();
-      };
-      document.getElementById("theme-toggle-btn").onclick = async () => {
-        const nxt = state.prefs.theme === "dark" ? "light" : "dark";
-        const res = await api("/api/me/preferences", { method: "POST", body: { theme: nxt } });
-        state.prefs = res.preferences;
-        renderAll();
-      };
-      document.getElementById("aurora-toggle-btn").onclick = () => {
-        state.auroraOn = !state.auroraOn;
-        localStorage.setItem("mbr_aurora", state.auroraOn ? "1" : "0");
-        syncVisualFlags();
-      };
-      document.getElementById("motion-toggle-btn").onclick = () => {
-        state.reducedMotion = !state.reducedMotion;
-        localStorage.setItem("mbr_motion", state.reducedMotion ? "1" : "0");
-        syncVisualFlags();
-      };
-      document.getElementById("autoplay-toggle-btn").onclick = async () => {
-        const res = await api("/api/me/preferences", { method: "POST", body: { autoplay: !state.prefs.autoplay } });
-        state.prefs = res.preferences;
-        renderAll();
-      };
+      document.getElementById("regen-queue-btn").onclick = async () => { const r = await api("/api/me/queue/regenerate", { method: "POST" }); state.queue = r.queue; renderAll(); showToast("Recommendations refreshed"); };
+      document.getElementById("clear-queue-btn").onclick = async () => { await api("/api/me/queue/clear", { method: "POST" }); state.queue = []; renderAll(); };
+      document.getElementById("theme-toggle-btn").onclick = async () => { const nxt = state.prefs.theme === "dark" ? "light" : "dark"; const r = await api("/api/me/preferences", { method: "POST", body: { theme: nxt } }); state.prefs = r.preferences; renderAll(); };
+      document.getElementById("aurora-toggle-btn").onclick = () => { state.auroraOn = !state.auroraOn; localStorage.setItem("mbr_aurora", state.auroraOn ? "1" : "0"); syncVisualFlags(); };
+      document.getElementById("motion-toggle-btn").onclick = () => { state.reducedMotion = !state.reducedMotion; localStorage.setItem("mbr_motion", state.reducedMotion ? "1" : "0"); syncVisualFlags(); };
+      document.getElementById("autoplay-toggle-btn").onclick = async () => { const r = await api("/api/me/preferences", { method: "POST", body: { autoplay: !state.prefs.autoplay } }); state.prefs = r.preferences; renderAll(); };
       document.querySelectorAll(".qual-btn").forEach(btn => {
-        btn.onclick = async () => {
-          const res = await api("/api/me/preferences", { method: "POST", body: { quality: btn.dataset.q } });
-          state.prefs = res.preferences;
-          renderAll();
-          showToast("Quality set to " + btn.dataset.q);
-        };
+        btn.onclick = async () => { const r = await api("/api/me/preferences", { method: "POST", body: { quality: btn.dataset.q } }); state.prefs = r.preferences; renderAll(); showToast("Quality set to " + QUALITY_NAMES[btn.dataset.q]); };
       });
-      async function clearAllHistory() {
-        await api("/api/me/history/clear", { method: "POST" });
-        state.history = [];
-        state.recentSearches = [];
-        renderAll();
-        showToast("History cleared");
-      }
+      async function clearAllHistory() { await api("/api/me/history/clear", { method: "POST" }); state.history = []; state.recentSearches = []; renderAll(); showToast("History cleared"); }
       document.getElementById("clear-history-btn").onclick = clearAllHistory;
       document.getElementById("settings-clear-btn").onclick = clearAllHistory;
 
       audio.addEventListener("play", () => {
         shell.classList.remove("paused");
-        document.getElementById("play-icon").textContent = "pause";
-        document.getElementById("mini-play-icon").textContent = "pause";
+        ["play-icon", "mini-play-icon", "desk-play-icon"].forEach(id => { document.getElementById(id).textContent = "pause"; });
         headerStatus.textContent = "Playing";
       });
       audio.addEventListener("playing", () => { state.autoSkipCount = 0; });
       audio.addEventListener("pause", () => {
         shell.classList.add("paused");
-        document.getElementById("play-icon").textContent = "play_arrow";
-        document.getElementById("mini-play-icon").textContent = "play_arrow";
+        ["play-icon", "mini-play-icon", "desk-play-icon"].forEach(id => { document.getElementById(id).textContent = "play_arrow"; });
         headerStatus.textContent = state.currentTrack ? "Paused" : "Ready";
-        if (state.currentTrack) {
-          api("/api/me/progress", { method: "POST", body: { position_sec: audio.currentTime, is_playing: false } }).catch(() => {});
-        }
+        if (state.currentTrack) api("/api/me/progress", { method: "POST", body: { position_sec: audio.currentTime, is_playing: false } }).catch(() => {});
       });
       audio.addEventListener("timeupdate", () => {
         if (!state.isSeeking) updateSlider(audio.currentTime, audio.duration || (state.currentTrack ? state.currentTrack.duration : 0));
@@ -1344,32 +1352,21 @@
         }
       });
       audio.addEventListener("ended", () => {
-        if (state.prefs.repeat_mode === "one") {
-          audio.currentTime = 0;
-          audio.play().catch(() => {});
-        } else if (state.prefs.autoplay || state.queue.length > 0 || state.prefs.repeat_mode === "all") {
-          playNext();
-        }
+        if (state.prefs.repeat_mode === "one") { audio.currentTime = 0; audio.play().catch(() => {}); }
+        else if (state.prefs.autoplay || state.queue.length > 0 || state.prefs.repeat_mode === "all") playNext();
       });
       audio.addEventListener("error", async () => {
         if (!state.currentTrack) return;
         if (state.retryCount < 1) {
-          state.retryCount += 1;
-          showToast("Refreshing audio stream...");
+          state.retryCount += 1; showToast("Refreshing audio stream...");
           try {
             const refreshed = await api("/api/me/state?refresh_stream=1");
-            if (refreshed.stream_url) {
-              state.streamUrl = refreshed.stream_url;
-              audio.src = state.streamUrl;
-              audio.play().catch(() => {});
-              return;
-            }
+            if (refreshed.stream_url) { state.streamUrl = refreshed.stream_url; audio.src = state.streamUrl; audio.play().catch(() => {}); return; }
           } catch (_) {}
         }
         if (state.queue.length > 0 && state.autoSkipCount < 2) {
-          state.autoSkipCount += 1;
-          showToast("Track unavailable — trying next song");
-          guardedPlaybackRequest((signal) => api("/api/me/next", { method: "POST", signal }), state.activeTab === "player");
+          state.autoSkipCount += 1; showToast("Track unavailable — trying next song");
+          guardedPlaybackRequest((s) => api("/api/me/next", { method: "POST", signal: s }), state.activeTab === "player");
           return;
         }
         headerStatus.textContent = "Unavailable";

@@ -239,6 +239,8 @@ class MusicService:
         self._download_locks: dict[str, asyncio.Lock] = {}
         self.api_calls: int = 0
         self.cache_hits: int = 0
+        self.enable_youtube: bool = True
+        self.enable_soundcloud: bool = True
 
     async def search_tracks(self, query: str, limit: int = 8) -> list[TrackRecord]:
         cleaned = query.strip()
@@ -294,8 +296,14 @@ class MusicService:
         sc_tracks: list[TrackRecord] = []
         yt_tracks: list[TrackRecord] = []
 
-        # Search both SoundCloud and YouTube; skip 30s Go+ SoundCloud previews.
-        for source_prefix, bucket in ((f"scsearch{limit}:{query}", sc_tracks), (f"ytsearch{limit}:{query}", yt_tracks)):
+        # Search enabled audio sources; skip 30s Go+ SoundCloud previews.
+        search_targets: list[tuple[str, list[TrackRecord]]] = []
+        if self.enable_soundcloud:
+            search_targets.append((f"scsearch{limit}:{query}", sc_tracks))
+        if self.enable_youtube:
+            search_targets.append((f"ytsearch{limit}:{query}", yt_tracks))
+
+        for source_prefix, bucket in search_targets:
             try:
                 with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                     data = ydl.extract_info(source_prefix, download=False)
@@ -490,7 +498,7 @@ class MusicService:
                 primary_err = primary_err or exc
 
         # Tier 3: Clean short-query SoundCloud fallback (handles noisy Bollywood/YouTube titles).
-        if "soundcloud.com" not in track.webpage_url.lower():
+        if self.enable_soundcloud and "soundcloud.com" not in track.webpage_url.lower():
             for sc_url in self._pick_soundcloud_candidates(track, max_results=2):
                 try:
                     path = self._try_ytdlp_download(sc_url, quality, track.track_id)
@@ -517,6 +525,28 @@ class MusicService:
             size = f.stat().st_size
             f.unlink(missing_ok=True)
             total -= size
+
+    def clear_track_cache(self, track_id: str) -> int:
+        self.invalidate_stream_url(track_id)
+        if not self.download_dir.exists():
+            return 0
+        removed = 0
+        for entry in self.download_dir.iterdir():
+            if entry.is_file() and entry.name.startswith(f"{track_id}_"):
+                entry.unlink(missing_ok=True)
+                removed += 1
+        return removed
+
+    def purge_cache(self) -> int:
+        self._stream_cache.clear()
+        if not self.download_dir.exists():
+            return 0
+        removed = 0
+        for entry in self.download_dir.iterdir():
+            if entry.is_file():
+                entry.unlink(missing_ok=True)
+                removed += 1
+        return removed
 
     def cache_stats(self) -> dict[str, Any]:
         if not self.download_dir.exists():
@@ -564,7 +594,7 @@ class MusicService:
             "playlistend": 22,
         }
 
-        if not _has_yt_cookies():
+        if self.enable_soundcloud and not _has_yt_cookies():
             clean_queries = extract_clean_song_queries(seed_track.title, seed_track.artist)
             sc_q = clean_queries[0] if clean_queries else seed_track.title
             self.api_calls += 1
@@ -579,7 +609,7 @@ class MusicService:
             except Exception:
                 pass
 
-        if vid:
+        if self.enable_youtube and vid:
             self.api_calls += 1
             mix_url = f"https://www.youtube.com/watch?v={vid}&list=RD{vid}"
             try:

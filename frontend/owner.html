@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>Music by Relax — Owner Console</title>
+  <title>Music by Relax — Private Owner Console</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Spline+Sans+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
   <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@200..600,0..1&display=block" rel="stylesheet" />
@@ -11,7 +11,8 @@
     :root {
       --bg: #09090f;
       --glass: rgba(21, 21, 34, 0.72);
-      --glass-strong: rgba(19, 19, 28, 0.92);
+      --glass-strong: rgba(19, 19, 28, 0.94);
+      --surface-hi: #252433;
       --border: rgba(46, 43, 66, 0.78);
       --text: #e4e1ea;
       --muted: #ccc3d8;
@@ -20,203 +21,318 @@
       --primary-solid: #7c3aed;
       --secondary: #adc6ff;
       --secondary-solid: #3b82f6;
+      --tertiary: #ffb0cd;
       --danger: #ffb4ab;
       --safe-top: env(safe-area-inset-top, 0px);
       --safe-bottom: env(safe-area-inset-bottom, 0px);
     }
     * { box-sizing: border-box; }
     [hidden] { display: none !important; }
-    body {
-      margin: 0;
-      font-family: "Plus Jakarta Sans", system-ui, sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      min-height: 100vh;
-      overflow-x: hidden;
-    }
+    body { margin: 0; font-family: "Plus Jakarta Sans", system-ui, sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; overflow-x: hidden; }
     .aurora-bg { position: fixed; inset: 0; pointer-events: none; overflow: hidden; z-index: 0; }
     .orb { position: absolute; border-radius: 9999px; filter: blur(76px); }
     .orb-1 { width: 320px; height: 320px; top: -90px; left: -60px; background: rgba(124, 58, 237, 0.25); }
     .orb-2 { width: 300px; height: 300px; top: 180px; right: -80px; background: rgba(59, 130, 246, 0.2); }
 
-    .wrap {
-      position: relative;
-      z-index: 1;
-      max-width: 780px;
-      margin: 0 auto;
-      padding: calc(16px + var(--safe-top)) 16px calc(96px + var(--safe-bottom));
+    .console-shell {
+      position: relative; z-index: 1; max-width: 480px; margin: 0 auto;
+      padding: calc(16px + var(--safe-top)) 16px calc(100px + var(--safe-bottom));
     }
-    .glass {
-      background: var(--glass);
-      backdrop-filter: blur(22px);
-      -webkit-backdrop-filter: blur(22px);
-      border: 1px solid var(--border);
+    .desk-nav { display: none; }
+    @media (min-width: 1024px) {
+      .console-shell { max-width: 1200px; display: grid; grid-template-columns: 240px 1fr; gap: 22px; padding: 24px; align-items: start; }
+      .desk-nav { display: flex; flex-direction: column; gap: 6px; position: sticky; top: 24px; border-radius: 22px; padding: 16px; }
+      .dock { display: none !important; }
     }
+    .glass { background: var(--glass); backdrop-filter: blur(22px); -webkit-backdrop-filter: blur(22px); border: 1px solid var(--border); }
+    .mono { font-family: "Spline Sans Mono", monospace; font-variant-numeric: tabular-nums; }
+    .material-symbols-outlined { font-size: 19px; line-height: 1; user-select: none; }
+
+    .nav-btn {
+      border: 0; width: 100%; background: transparent; color: var(--muted); padding: 11px 14px;
+      border-radius: 14px; display: flex; align-items: center; gap: 11px; font-family: inherit;
+      font-size: 13px; font-weight: 600; cursor: pointer; text-align: left;
+    }
+    .nav-btn.active { background: rgba(124, 58, 237, 0.25); border: 1px solid rgba(210, 187, 255, 0.34); color: var(--primary); }
+
     .top { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 18px; }
     .brand { display: flex; align-items: center; gap: 10px; }
     .brand-badge {
       width: 38px; height: 38px; border-radius: 9999px;
       background: linear-gradient(135deg, var(--primary-solid), var(--secondary-solid));
-      display: flex; align-items: center; justify-content: center;
-      box-shadow: 0 8px 20px rgba(124, 58, 237, 0.35);
+      display: flex; align-items: center; justify-content: center; box-shadow: 0 8px 20px rgba(124, 58, 237, 0.35);
     }
-    .mono { font-family: "Spline Sans Mono", monospace; font-variant-numeric: tabular-nums; }
-    .material-symbols-outlined { font-size: 19px; line-height: 1; user-select: none; }
 
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 14px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 10px; margin-bottom: 14px; }
     .stat { border-radius: 18px; padding: 14px; }
     .stat span { display: block; font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.4px; }
-    .stat strong { display: block; margin-top: 6px; font-size: 24px; font-weight: 700; color: var(--primary); }
+    .stat strong { display: block; margin-top: 6px; font-size: 22px; font-weight: 700; color: var(--primary); }
 
     .card { border-radius: 20px; padding: 15px; margin-bottom: 12px; }
-    h1 { margin: 0; font-size: 18px; font-weight: 700; }
+    h1 { margin: 0; font-size: 20px; font-weight: 700; }
     h2 { margin: 0 0 10px; font-size: 15px; font-weight: 600; }
     .row {
       display: flex; justify-content: space-between; align-items: center; gap: 10px;
       padding: 10px 0; border-bottom: 1px solid rgba(46, 43, 66, 0.55); font-size: 13px;
     }
     .row:last-child { border-bottom: 0; }
-    input {
-      background: rgba(19, 19, 28, 0.85); color: var(--text);
-      border: 1px solid var(--border); border-radius: 9999px;
-      padding: 8px 13px; font-family: inherit; font-size: 13px; outline: none;
+    input, textarea {
+      background: rgba(19, 19, 28, 0.85); color: var(--text); border: 1px solid var(--border);
+      border-radius: 14px; padding: 8px 12px; font-family: inherit; font-size: 13px; outline: none;
     }
-    button, a.btn {
+    button.btn {
       background: linear-gradient(135deg, var(--primary-solid), var(--secondary-solid));
-      color: #f3eff9; border: 0; border-radius: 9999px;
-      padding: 8px 14px; font-family: inherit; font-weight: 600; font-size: 12px;
-      cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 6px;
+      color: #f3eff9; border: 0; border-radius: 9999px; padding: 8px 14px;
+      font-family: inherit; font-weight: 600; font-size: 12px; cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
     }
-    button.soft { background: rgba(124, 58, 237, 0.22); border: 1px solid rgba(210, 187, 255, 0.4); }
-    button.danger { background: rgba(147, 0, 10, 0.55); border: 1px solid rgba(255, 180, 171, 0.45); color: var(--danger); }
+    button.btn.soft { background: rgba(124, 58, 237, 0.22); border: 1px solid rgba(210, 187, 255, 0.4); }
+    button.btn.danger { background: rgba(147, 0, 10, 0.55); border: 1px solid rgba(255, 180, 171, 0.45); color: var(--danger); }
+
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+    .chip { border: 1px solid var(--border); background: transparent; color: var(--muted); padding: 6px 12px; border-radius: 9999px; font-size: 12px; font-weight: 600; cursor: pointer; }
+    .chip.active { background: var(--primary-solid); color: #ede0ff; border-color: transparent; }
 
     .dock {
       position: fixed; bottom: calc(12px + var(--safe-bottom)); left: 50%; transform: translateX(-50%);
-      width: calc(100% - 28px); max-width: 520px; border-radius: 9999px;
+      width: calc(100% - 24px); max-width: 480px; border-radius: 9999px;
       background: var(--glass-strong); backdrop-filter: blur(22px); border: 1px solid var(--border);
-      padding: 6px 8px; display: grid; grid-template-columns: repeat(4, 1fr); z-index: 30;
+      padding: 6px; display: grid; grid-template-columns: repeat(6, 1fr); z-index: 30;
       box-shadow: 0 18px 40px rgba(0, 0, 0, 0.65);
     }
     .dock button {
-      background: transparent; color: var(--muted); flex-direction: column;
-      gap: 2px; padding: 5px 0; font-size: 11px; justify-content: center;
+      border: 0; background: transparent; color: var(--muted); display: flex; flex-direction: column;
+      align-items: center; gap: 2px; padding: 4px 0; font-family: inherit; font-size: 10px; font-weight: 600; cursor: pointer;
     }
     .dock button.active { color: var(--primary); }
+
+    .modal-backdrop {
+      position: fixed; inset: 0; z-index: 60; background: rgba(6, 6, 10, 0.8); backdrop-filter: blur(8px);
+      display: flex; align-items: center; justify-content: center; padding: 16px;
+    }
+    .modal-card { width: 100%; max-width: 380px; border-radius: 22px; padding: 20px; background: var(--glass-strong); border: 1px solid rgba(210, 187, 255, 0.4); }
+    .toast {
+      position: fixed; top: calc(14px + var(--safe-top)); left: 50%; transform: translateX(-50%);
+      background: var(--glass-strong); color: var(--text); border: 1px solid rgba(210, 187, 255, 0.45);
+      padding: 9px 16px; border-radius: 9999px; font-size: 12px; font-weight: 600; z-index: 70;
+    }
   </style>
 </head>
 <body>
-  <div class="aurora-bg" aria-hidden="true">
-    <div class="orb orb-1"></div>
-    <div class="orb orb-2"></div>
-  </div>
+  <div class="aurora-bg" aria-hidden="true"><div class="orb orb-1"></div><div class="orb orb-2"></div></div>
+  <div id="toast" class="toast" hidden></div>
 
-  <div class="wrap">
-    <div class="top">
-      <div class="brand">
-        <div class="brand-badge"><span class="material-symbols-outlined">shield_person</span></div>
-        <div>
-          <h1>Music by Relax Console</h1>
-          <div style="font-size:11px;font-weight:600;color:var(--secondary)">Owner Analytics • @Dudamusicbot</div>
-        </div>
-      </div>
-      <a href="/app" class="btn">Back to Player</a>
+  <!-- SCREEN 9: OWNER AUTHENTICATION GATE -->
+  <div id="auth-gate" style="position:relative;z-index:2;max-width:440px;margin:0 auto;padding:64px 16px;text-align:center" hidden>
+    <div class="card glass" style="padding:26px">
+      <div class="brand-badge" style="width:54px;height:54px;margin:0 auto 14px"><span class="material-symbols-outlined" style="font-size:26px">shield_lock</span></div>
+      <h1 style="margin-bottom:8px">Owner Console Authentication</h1>
+      <p id="auth-gate-msg" style="font-size:13px;color:var(--muted);line-height:1.5;margin:0 0 18px">
+        Cryptographic Telegram Owner verification is required. Open /owner inside @Dudamusicbot.
+      </p>
+      <button id="auth-retry-btn" class="btn" style="width:100%;padding:12px">Verify Telegram Owner Session</button>
     </div>
-
-    <div id="err" class="card glass" hidden style="color:var(--danger);border-color:rgba(255,180,171,0.45)"></div>
-
-    <section id="otab-overview">
-      <div id="kpis" class="grid"></div>
-      <div class="card glass">
-        <h2>Top Searches</h2>
-        <div id="searches"></div>
-      </div>
-    </section>
-
-    <section id="otab-users" hidden>
-      <div class="card glass">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px">
-          <h2 style="margin:0">User Management</h2>
-          <input id="user-filter" type="search" placeholder="Search @username or ID..." style="width:200px;max-width:55%" />
-        </div>
-        <div id="users"></div>
-      </div>
-    </section>
-
-    <section id="otab-server" hidden>
-      <div class="card glass">
-        <h2>Server &amp; Cache Telemetry</h2>
-        <div id="server-stats"></div>
-      </div>
-      <div class="card glass">
-        <h2>Recent Sanitized Errors</h2>
-        <div id="errors"></div>
-      </div>
-    </section>
-
-    <section id="otab-security" hidden>
-      <div class="card glass">
-        <h2>Platform Controls &amp; Broadcast</h2>
-        <div class="row">
-          <div>
-            <strong>Maintenance Mode</strong>
-            <div style="font-size:12px;color:var(--dim)">Pause public playback temporarily</div>
-          </div>
-          <button id="maint-btn" class="soft">Toggle</button>
-        </div>
-        <div class="row">
-          <div>
-            <strong>Global Rate Limit (req/min)</strong>
-            <div style="font-size:12px;color:var(--dim)">Max API requests per user/min</div>
-          </div>
-          <div style="display:flex;gap:6px">
-            <input id="rpm-input" type="number" min="5" max="300" style="width:82px" />
-            <button id="rpm-save">Save</button>
-          </div>
-        </div>
-        <div class="row">
-          <div>
-            <strong>Announcement Banner</strong>
-            <div style="font-size:12px;color:var(--dim)">Shown at top of Mini App &amp; /start</div>
-          </div>
-          <div style="display:flex;gap:6px;flex:1;max-width:340px">
-            <input id="ann-input" type="text" placeholder="Leave blank to clear" style="flex:1;min-width:0" />
-            <button id="ann-save">Save</button>
-          </div>
-        </div>
-      </div>
-    </section>
   </div>
 
-  <nav class="dock" aria-label="Owner console tabs">
+  <!-- MAIN AUTHENTICATED CONSOLE -->
+  <div id="console-app" class="console-shell" hidden>
+    <aside class="desk-nav glass">
+      <div class="brand" style="margin-bottom:10px">
+        <div class="brand-badge"><span class="material-symbols-outlined">shield_person</span></div>
+        <div><strong>Music by Relax</strong><div style="font-size:11px;color:var(--secondary)">Private Owner</div></div>
+      </div>
+      <button type="button" class="nav-btn active" data-otab="overview"><span class="material-symbols-outlined">dashboard</span>Overview</button>
+      <button type="button" class="nav-btn" data-otab="users"><span class="material-symbols-outlined">group</span>Users</button>
+      <button type="button" class="nav-btn" data-otab="music"><span class="material-symbols-outlined">library_music</span>Music Sources</button>
+      <button type="button" class="nav-btn" data-otab="broadcast"><span class="material-symbols-outlined">campaign</span>Broadcast</button>
+      <button type="button" class="nav-btn" data-otab="server"><span class="material-symbols-outlined">dns</span>Server &amp; Quotas</button>
+      <button type="button" class="nav-btn" data-otab="security"><span class="material-symbols-outlined">security</span>Security &amp; Audit</button>
+    </aside>
+
+    <main style="min-width:0">
+      <div class="top">
+        <div class="brand">
+          <div class="brand-badge"><span class="material-symbols-outlined">shield_person</span></div>
+          <div>
+            <h1>Music by Relax Console</h1>
+            <div style="font-size:11px;font-weight:600;color:var(--secondary)" id="owner-ident">Verified Owner Session</div>
+          </div>
+        </div>
+        <button id="refresh-btn" class="btn soft" type="button"><span class="material-symbols-outlined">refresh</span>Refresh</button>
+      </div>
+
+      <!-- SCREEN 10: OVERVIEW -->
+      <section id="otab-overview">
+        <div id="kpis" class="grid"></div>
+        <div class="card glass">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+            <h2 style="margin:0">7-Day Listening Volume</h2>
+            <span id="peak-plays" class="mono" style="font-size:12px;color:var(--primary)">Peak 0</span>
+          </div>
+          <svg id="plays-chart" viewBox="0 0 320 96" style="width:100%;height:96px;overflow:visible"></svg>
+          <div id="plays-days" class="mono" style="display:grid;grid-template-columns:repeat(7,1fr);text-align:center;font-size:11px;color:var(--dim);margin-top:4px"></div>
+        </div>
+        <div class="card glass"><h2>Popular Tracks</h2><div id="pop-tracks"></div></div>
+        <div class="card glass"><h2>Popular Artists</h2><div id="pop-artists"></div></div>
+        <div class="card glass"><h2>Top Searches</h2><div id="searches"></div></div>
+      </section>
+
+      <!-- SCREEN 11: USER MANAGEMENT -->
+      <section id="otab-users" hidden>
+        <div class="card glass">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px">
+            <h2 style="margin:0">User Management</h2>
+            <input id="user-filter" type="search" placeholder="Search @user or ID..." style="width:190px;max-width:55%" />
+          </div>
+          <div class="chips" id="user-status-chips">
+            <button type="button" class="chip active" data-uf="all">All</button>
+            <button type="button" class="chip" data-uf="active">Active</button>
+            <button type="button" class="chip" data-uf="banned">Blocked</button>
+          </div>
+          <div id="users"></div>
+        </div>
+      </section>
+
+      <!-- SCREEN 12: MUSIC MANAGEMENT -->
+      <section id="otab-music" hidden>
+        <div class="card glass">
+          <h2>Authorized Music Sources</h2>
+          <div class="row">
+            <div><strong>SoundCloud Stream Fallback</strong><div style="font-size:12px;color:var(--dim)">Cloud-friendly instant audio source</div></div>
+            <button id="src-sc-btn" class="btn soft" type="button">Enabled</button>
+          </div>
+          <div class="row">
+            <div><strong>YouTube Search &amp; Mix Source</strong><div style="font-size:12px;color:var(--dim)">Track search and Radio RD mix discovery</div></div>
+            <button id="src-yt-btn" class="btn soft" type="button">Enabled</button>
+          </div>
+          <div class="row">
+            <div><strong>Related Song Recommendations</strong><div style="font-size:12px;color:var(--dim)">Autoplay &amp; Up Next queue builder</div></div>
+            <button id="src-recs-btn" class="btn soft" type="button">Enabled</button>
+          </div>
+        </div>
+        <div class="card glass">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+            <h2 style="margin:0">Audio Cache Controls</h2>
+            <button id="purge-cache-btn" class="btn danger" type="button">Purge Cache</button>
+          </div>
+          <div id="music-cache-info" class="mono" style="font-size:12px;color:var(--muted)"></div>
+        </div>
+        <div class="card glass"><h2>Recent Playback Errors</h2><div id="errors"></div></div>
+      </section>
+
+      <!-- SCREEN 13: BROADCAST MANAGEMENT -->
+      <section id="otab-broadcast" hidden>
+        <div class="card glass">
+          <h2>Send Broadcast Announcement</h2>
+          <textarea id="bc-input" rows="4" style="width:100%;margin-bottom:10px" placeholder="Write announcement to send to non-banned users..."></textarea>
+          <div style="padding:10px 12px;border-radius:14px;background:rgba(6,6,10,0.65);border:1px solid var(--border);margin-bottom:12px">
+            <div style="font-size:10px;font-weight:700;color:var(--secondary);text-transform:uppercase;margin-bottom:4px">Telegram Preview</div>
+            <div id="bc-preview" style="font-size:13px;color:var(--muted)">Preview appears here...</div>
+          </div>
+          <button id="bc-open-confirm" class="btn" type="button" style="width:100%;padding:11px">Send Broadcast via Telegram Bot</button>
+        </div>
+        <div class="card glass"><h2>Recent Delivery Results</h2><div id="bc-history"></div></div>
+      </section>
+
+      <!-- SCREEN 14: SERVER & RESOURCE MONITORING -->
+      <section id="otab-server" hidden>
+        <div class="card glass">
+          <h2>Server Telemetry &amp; Free-Tier Quotas</h2>
+          <div id="server-stats"></div>
+        </div>
+      </section>
+
+      <!-- SCREEN 15: BOT SETTINGS & SECURITY -->
+      <section id="otab-security" hidden>
+        <div class="card glass">
+          <h2>Security &amp; Global Controls</h2>
+          <div class="row">
+            <div><strong>Maintenance Mode</strong><div style="font-size:12px;color:var(--dim)">Pause public bot &amp; Mini App access</div></div>
+            <button id="maint-btn" class="btn danger" type="button">OFF</button>
+          </div>
+          <div class="row">
+            <div><strong>Send to Chat Feature</strong><div style="font-size:12px;color:var(--dim)">Allow users to send audio files to Telegram</div></div>
+            <button id="send-feat-btn" class="btn soft" type="button">Enabled</button>
+          </div>
+          <div class="row">
+            <div><strong>Global Rate Limit (req/min)</strong><div style="font-size:12px;color:var(--dim)">Default API limit per user</div></div>
+            <div style="display:flex;gap:6px"><input id="rpm-input" type="number" min="5" max="300" style="width:80px" /><button id="rpm-save" class="btn" type="button">Save</button></div>
+          </div>
+          <div class="row">
+            <div><strong>In-App Banner</strong><div style="font-size:12px;color:var(--dim)">Shown on public Mini App home screen</div></div>
+            <div style="display:flex;gap:6px;flex:1;max-width:300px"><input id="ann-input" type="text" placeholder="Blank to clear" style="flex:1;min-width:0" /><button id="ann-save" class="btn" type="button">Save</button></div>
+          </div>
+        </div>
+        <div class="card glass"><h2>Security &amp; Audit Logs</h2><div id="audit-logs"></div></div>
+        <button id="logout-btn" class="btn danger" type="button" style="width:100%;padding:12px"><span class="material-symbols-outlined">logout</span>Secure Logout</button>
+      </section>
+    </main>
+  </div>
+
+  <!-- CONFIRMATION MODAL FOR SENSITIVE ACTIONS -->
+  <div id="confirm-modal" class="modal-backdrop" hidden>
+    <div class="modal-card">
+      <h2 id="confirm-title" style="margin-bottom:8px">Confirm Action</h2>
+      <p id="confirm-desc" style="font-size:13px;color:var(--muted);margin:0 0 16px"></p>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+        <button id="confirm-cancel" class="btn soft" type="button">Cancel</button>
+        <button id="confirm-ok" class="btn danger" type="button">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <nav class="dock" id="mobile-dock" hidden aria-label="Owner navigation">
     <button type="button" data-otab="overview" class="active"><span class="material-symbols-outlined">dashboard</span>Overview</button>
     <button type="button" data-otab="users"><span class="material-symbols-outlined">group</span>Users</button>
+    <button type="button" data-otab="music"><span class="material-symbols-outlined">library_music</span>Music</button>
+    <button type="button" data-otab="broadcast"><span class="material-symbols-outlined">campaign</span>Broadcast</button>
     <button type="button" data-otab="server"><span class="material-symbols-outlined">dns</span>Server</button>
-    <button type="button" data-otab="security"><span class="material-symbols-outlined">tune</span>Controls</button>
+    <button type="button" data-otab="security"><span class="material-symbols-outlined">security</span>Security</button>
   </nav>
 
   <script>
     const tg = window.Telegram && window.Telegram.WebApp;
     if (tg) { tg.ready(); tg.expand(); }
     const urlInit = new URLSearchParams(location.search).get("initData") || "";
-    const initData = (tg && tg.initData) || urlInit || sessionStorage.getItem("pw_init_data") || "";
-    if (initData) {
-      try { sessionStorage.setItem("pw_init_data", initData); } catch (_) {}
-    }
-    let currentMaint = false;
-    let cachedUsers = [];
+    const tgInit = (tg && tg.initData) || urlInit || "";
+    let ownerSession = sessionStorage.getItem("mbr_owner_session") || "";
+    let dashData = null;
+    let userFilterMode = "all";
+    let pendingConfirmFn = null;
 
-    document.querySelectorAll(".dock button").forEach(btn => {
-      btn.onclick = () => {
-        document.querySelectorAll(".dock button").forEach(x => x.classList.remove("active"));
-        btn.classList.add("active");
-        ["overview", "users", "server", "security"].forEach(name => {
-          document.getElementById("otab-" + name).hidden = name !== btn.dataset.otab;
-        });
-      };
-    });
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg; el.hidden = false;
+      clearTimeout(showToast._t);
+      showToast._t = setTimeout(() => { el.hidden = true; }, 2800);
+    }
+
+    function switchTab(tab) {
+      document.querySelectorAll("[data-otab]").forEach(b => b.classList.toggle("active", b.dataset.otab === tab));
+      ["overview", "users", "music", "broadcast", "server", "security"].forEach(n => {
+        document.getElementById("otab-" + n).hidden = n !== tab;
+      });
+    }
+    document.querySelectorAll("[data-otab]").forEach(b => b.onclick = () => switchTab(b.dataset.otab));
+
+    function openConfirm(title, desc, fn) {
+      document.getElementById("confirm-title").textContent = title;
+      document.getElementById("confirm-desc").textContent = desc;
+      pendingConfirmFn = fn;
+      document.getElementById("confirm-modal").hidden = false;
+    }
+    document.getElementById("confirm-cancel").onclick = () => { pendingConfirmFn = null; document.getElementById("confirm-modal").hidden = true; };
+    document.getElementById("confirm-ok").onclick = async () => {
+      const fn = pendingConfirmFn;
+      document.getElementById("confirm-modal").hidden = true;
+      pendingConfirmFn = null;
+      if (fn) await fn();
+    };
 
     async function api(path, opts = {}) {
-      const headers = Object.assign({}, opts.headers || {}, { "X-Telegram-Init-Data": initData });
+      const headers = Object.assign({}, opts.headers || {});
+      if (ownerSession) headers["X-Owner-Session"] = ownerSession;
+      if (tgInit) headers["X-Telegram-Init-Data"] = tgInit;
       if (opts.body && typeof opts.body === "object") {
         headers["Content-Type"] = "application/json";
         opts.body = JSON.stringify(opts.body);
@@ -227,94 +343,210 @@
       return data;
     }
 
+    function showAuthGate(msg) {
+      document.getElementById("console-app").hidden = true;
+      document.getElementById("mobile-dock").hidden = true;
+      document.getElementById("auth-gate-msg").textContent = msg;
+      document.getElementById("auth-gate").hidden = false;
+    }
+
+    async function authenticateAndLoad() {
+      if (!ownerSession && tgInit) {
+        try {
+          const auth = await api("/api/owner/auth", { method: "POST" });
+          ownerSession = auth.owner_session || "";
+          if (ownerSession) sessionStorage.setItem("mbr_owner_session", ownerSession);
+          document.getElementById("owner-ident").textContent = `@${auth.username || "owner"} • ID ${auth.owner_id}`;
+        } catch (err) {
+          showAuthGate(err.message);
+          return;
+        }
+      }
+      if (!ownerSession && !tgInit) {
+        showAuthGate("Open Owner Console via /owner inside @Dudamusicbot on Telegram.");
+        return;
+      }
+      await loadDashboard();
+    }
+
     function renderUsers() {
       const q = (document.getElementById("user-filter").value || "").trim().toLowerCase();
       const uEl = document.getElementById("users");
       uEl.innerHTML = "";
-      const list = cachedUsers.filter(u =>
-        !q || String(u.user_id).includes(q) || (u.username || "").toLowerCase().includes(q) || (u.first_name || "").toLowerCase().includes(q)
-      );
-      if (!list.length) {
-        uEl.innerHTML = `<div style="color:var(--dim);font-size:13px">No matching users.</div>`;
-        return;
-      }
+      const list = ((dashData && dashData.recent_users) || []).filter(u => {
+        if (userFilterMode === "active" && u.is_banned) return false;
+        if (userFilterMode === "banned" && !u.is_banned) return false;
+        return !q || String(u.user_id).includes(q) || (u.username || "").toLowerCase().includes(q) || (u.first_name || "").toLowerCase().includes(q);
+      });
+      if (!list.length) { uEl.innerHTML = `<div style="color:var(--dim);font-size:13px">No matching users.</div>`; return; }
       list.forEach(u => {
         const r = document.createElement("div");
         r.className = "row";
-        const label = document.createElement("span");
-        label.textContent = `${u.first_name || "User"} (@${u.username || "none"}) • ${u.user_id}`;
-        const btn = document.createElement("button");
-        btn.className = u.is_banned ? "soft" : "danger";
-        btn.textContent = u.is_banned ? "Unban" : "Ban";
-        btn.onclick = async () => {
-          await api("/api/owner/ban", { method: "POST", body: { user_id: u.user_id, banned: !u.is_banned } });
-          load();
+        const info = document.createElement("div");
+        info.innerHTML = `<strong>${(u.first_name || "User").replace(/</g,"&lt;")} (@${(u.username || "none").replace(/</g,"&lt;")})</strong>` +
+          `<div class="mono" style="font-size:11px;color:var(--dim)">ID: ${u.user_id} • ${u.play_count} plays • Limit: ${u.rate_limit_rpm || "default"}/min</div>`;
+        const actions = document.createElement("div");
+        actions.style.cssText = "display:flex;gap:6px;flex-shrink:0";
+        const limBtn = document.createElement("button");
+        limBtn.className = "btn soft";
+        limBtn.textContent = "Limit";
+        limBtn.onclick = async () => {
+          const val = prompt(`Rate limit req/min for ${u.user_id} (blank for global default):`, u.rate_limit_rpm || "");
+          if (val === null) return;
+          await api("/api/owner/user-limit", { method: "POST", body: { user_id: u.user_id, rate_limit_rpm: val.trim() ? Number(val) : null } });
+          showToast("User limit updated");
+          await loadDashboard();
         };
-        r.appendChild(label);
-        r.appendChild(btn);
+        const banBtn = document.createElement("button");
+        banBtn.className = u.is_banned ? "btn soft" : "btn danger";
+        banBtn.textContent = u.is_banned ? "Unblock" : "Block";
+        banBtn.onclick = () => openConfirm(
+          (u.is_banned ? "Unblock" : "Block") + " User",
+          `${u.is_banned ? "Restore" : "Restrict"} Music by Relax access for user ${u.user_id}?`,
+          async () => {
+            await api("/api/owner/ban", { method: "POST", body: { user_id: u.user_id, banned: !u.is_banned } });
+            await loadDashboard();
+          }
+        );
+        actions.appendChild(limBtn); actions.appendChild(banBtn);
+        r.appendChild(info); r.appendChild(actions);
         uEl.appendChild(r);
       });
     }
-    document.getElementById("user-filter").oninput = renderUsers;
 
-    async function load() {
+    function renderChart(days) {
+      const svg = document.getElementById("plays-chart");
+      const labelsEl = document.getElementById("plays-days");
+      const counts = (days || []).map(d => d.count);
+      const maxVal = Math.max(1, ...counts);
+      document.getElementById("peak-plays").textContent = "Peak " + Math.max(0, ...counts);
+      const pts = counts.map((v, i) => [Math.round((i / Math.max(1, counts.length - 1)) * 320), Math.round(86 - (v / maxVal) * 72)]);
+      const line = pts.map((p, i) => (i === 0 ? "M" : "L") + p[0] + "," + p[1]).join(" ");
+      const area = line + " L320,92 L0,92 Z";
+      svg.innerHTML = `<defs><linearGradient id="ag" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#7C3AED" stop-opacity="0.48"/><stop offset="100%" stop-color="#3B82F6" stop-opacity="0"/></linearGradient></defs>` +
+        `<path d="${area}" fill="url(#ag)"/><path d="${line}" fill="none" stroke="#D2BBFF" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>`;
+      labelsEl.innerHTML = (days || []).map(d => `<span>${d.label}</span>`).join("");
+    }
+
+    async function loadDashboard() {
       try {
         const d = await api("/api/owner/dashboard");
-        document.getElementById("err").hidden = true;
-        currentMaint = d.maintenance_mode;
-        document.getElementById("maint-btn").textContent = currentMaint ? "ON (Click to Disable)" : "OFF (Click to Enable)";
-        document.getElementById("rpm-input").value = d.default_rpm;
-        document.getElementById("ann-input").value = d.announcement || "";
+        dashData = d;
+        document.getElementById("auth-gate").hidden = true;
+        document.getElementById("console-app").hidden = false;
+        document.getElementById("mobile-dock").hidden = false;
 
         const kpis = [
           ["Total Users", d.total_users],
-          ["Daily Active (24h)", d.daily_active_users],
+          ["DAU (24h)", d.daily_active_users],
+          ["MAU (30d)", d.monthly_active_users],
+          ["Active Sessions", d.active_sessions],
           ["Songs Played", d.total_songs_played],
+          ["Songs Shared", d.total_songs_shared],
           ["Playback Errors", d.playback_errors],
           ["Rate-Limit Blocks", d.rate_limit_blocked],
-          ["Cache Size", d.cache.size_mb + " MB"],
         ];
         document.getElementById("kpis").innerHTML = kpis.map(([k, v]) => `<div class="stat glass"><span>${k}</span><strong class="mono">${v}</strong></div>`).join("");
+        renderChart(d.daily_plays || []);
 
-        const sEl = document.getElementById("searches");
-        sEl.innerHTML = (d.popular_searches || []).map(s => `<div class="row"><span>${s.query.replace(/</g,"&lt;")}</span><strong class="mono">${s.count}</strong></div>`).join("") || "No searches yet.";
+        document.getElementById("pop-tracks").innerHTML = (d.popular_tracks || []).map(t => `<div class="row"><span>${t.title.replace(/</g,"&lt;")} <small style="color:var(--dim)">— ${t.artist.replace(/</g,"&lt;")}</small></span><strong class="mono">${t.plays}</strong></div>`).join("") || "No playback history yet.";
+        document.getElementById("pop-artists").innerHTML = (d.popular_artists || []).map(a => `<div class="row"><span>${a.artist.replace(/</g,"&lt;")}</span><strong class="mono">${a.plays}</strong></div>`).join("") || "No artist data yet.";
+        document.getElementById("searches").innerHTML = (d.popular_searches || []).map(s => `<div class="row"><span>${s.query.replace(/</g,"&lt;")}</span><strong class="mono">${s.count}</strong></div>`).join("") || "No searches yet.";
 
-        cachedUsers = d.recent_users || [];
         renderUsers();
 
-        const srvEl = document.getElementById("server-stats");
-        const upMins = Math.floor((d.uptime_sec || 0) / 60);
-        srvEl.innerHTML = [
-          ["Uptime", upMins + " min"],
-          ["Cached Audio Files", d.cache.files + " files (" + d.cache.size_mb + " MB)"],
-          ["Metadata API Calls", d.cache.api_calls],
-          ["Cache Hits", d.cache.cache_hits],
-        ].map(([k, v]) => `<div class="row"><span>${k}</span><strong class="mono">${v}</strong></div>`).join("");
+        document.getElementById("src-sc-btn").textContent = d.enable_soundcloud ? "Enabled" : "Disabled";
+        document.getElementById("src-yt-btn").textContent = d.enable_youtube ? "Enabled" : "Disabled";
+        document.getElementById("src-recs-btn").textContent = d.enable_recommendations ? "Enabled" : "Disabled";
+        document.getElementById("music-cache-info").textContent = `${d.cache.files} cached tracks (${d.cache.size_mb} MB / 250 MB cap) • API calls: ${d.cache.api_calls} • Cache hits: ${d.cache.cache_hits}`;
 
         const eEl = document.getElementById("errors");
-        eEl.innerHTML = (d.recent_errors || []).map(e => `<div class="row mono" style="font-size:12px"><span>${e.detail.replace(/</g,"&lt;")}</span></div>`).join("") || "No errors logged.";
-      } catch (e) {
-        const err = document.getElementById("err");
-        err.textContent = initData
-          ? e.message
-          : "Open Owner Console via /owner inside @Dudamusicbot on Telegram so your Telegram session can be verified.";
-        err.hidden = false;
+        eEl.innerHTML = "";
+        (d.recent_errors || []).forEach(e => {
+          const r = document.createElement("div"); r.className = "row";
+          const txt = document.createElement("span"); txt.className = "mono"; txt.style.fontSize = "12px"; txt.textContent = e.detail;
+          r.appendChild(txt);
+          if (e.detail.startsWith("stream:")) {
+            const tid = e.detail.split(":")[1];
+            const b = document.createElement("button"); b.className = "btn danger"; b.textContent = "Clear Cache";
+            b.onclick = async () => { await api(`/api/owner/track/${encodeURIComponent(tid)}`, { method: "DELETE" }); showToast("Cleared cached track"); loadDashboard(); };
+            r.appendChild(b);
+          }
+          eEl.appendChild(r);
+        });
+        if (!(d.recent_errors || []).length) eEl.textContent = "No errors logged.";
+
+        document.getElementById("bc-history").innerHTML = (d.recent_broadcasts || []).map(b =>
+          `<div class="row"><span>${b.message.replace(/</g,"&lt;")}</span><span class="mono" style="color:var(--secondary)">${b.delivered}/${b.sent} ok</span></div>`
+        ).join("") || "No broadcasts sent yet.";
+
+        const tel = d.telemetry || {};
+        document.getElementById("server-stats").innerHTML = [
+          ["Bot Uptime", Math.floor((d.uptime_sec || 0) / 60) + " min"],
+          ["Process RSS Memory", tel.memory_rss || "Unavailable"],
+          ["Audio Cache Storage", `${d.cache.size_mb} MB / 250 MB (${d.cache.files} files)`],
+          ["Metadata API Calls / Cache Hits", `${d.cache.api_calls} / ${d.cache.cache_hits}`],
+          ["Hosting Tier", tel.hosting_tier || "Render Free"],
+          ["Bandwidth Quota", tel.bandwidth_quota || "Unavailable"],
+          ["Estimated Operating Cost", tel.operating_cost || "$0.00 / mo"],
+        ].map(([k, v]) => `<div class="row"><span>${k}</span><strong class="mono">${v}</strong></div>`).join("");
+
+        document.getElementById("maint-btn").textContent = d.maintenance_mode ? "ON (Disable)" : "OFF (Enable)";
+        document.getElementById("send-feat-btn").textContent = d.enable_send_to_chat ? "Enabled" : "Disabled";
+        document.getElementById("rpm-input").value = d.default_rpm;
+        document.getElementById("ann-input").value = d.announcement || "";
+        document.getElementById("audit-logs").innerHTML = (d.audit_logs || []).map(a =>
+          `<div class="row mono" style="font-size:12px"><span>[${a.event_type}] ${a.detail.replace(/</g,"&lt;")}</span><span style="color:var(--dim)">uid:${a.user_id || "-"}</span></div>`
+        ).join("") || "No security events recorded.";
+      } catch (err) {
+        sessionStorage.removeItem("mbr_owner_session");
+        ownerSession = "";
+        showAuthGate(err.message);
       }
     }
 
-    document.getElementById("maint-btn").onclick = async () => {
-      await api("/api/owner/settings", { method: "POST", body: { maintenance_mode: !currentMaint } });
-      load();
+    document.getElementById("auth-retry-btn").onclick = authenticateAndLoad;
+    document.getElementById("refresh-btn").onclick = loadDashboard;
+    document.getElementById("user-filter").oninput = renderUsers;
+    document.querySelectorAll("#user-status-chips button").forEach(b => b.onclick = () => {
+      document.querySelectorAll("#user-status-chips button").forEach(x => x.classList.remove("active"));
+      b.classList.add("active"); userFilterMode = b.dataset.uf; renderUsers();
+    });
+
+    document.getElementById("src-sc-btn").onclick = async () => { await api("/api/owner/settings", { method: "POST", body: { enable_soundcloud: !dashData.enable_soundcloud } }); loadDashboard(); };
+    document.getElementById("src-yt-btn").onclick = async () => { await api("/api/owner/settings", { method: "POST", body: { enable_youtube: !dashData.enable_youtube } }); loadDashboard(); };
+    document.getElementById("src-recs-btn").onclick = async () => { await api("/api/owner/settings", { method: "POST", body: { enable_recommendations: !dashData.enable_recommendations } }); loadDashboard(); };
+    document.getElementById("send-feat-btn").onclick = async () => { await api("/api/owner/settings", { method: "POST", body: { enable_send_to_chat: !dashData.enable_send_to_chat } }); loadDashboard(); };
+    document.getElementById("purge-cache-btn").onclick = () => openConfirm("Purge Audio Cache", "Remove all cached audio files from disk?", async () => {
+      const r = await api("/api/owner/cache/purge", { method: "POST" }); showToast(`Removed ${r.removed} files`); loadDashboard();
+    });
+
+    document.getElementById("bc-input").oninput = (e) => { document.getElementById("bc-preview").textContent = e.target.value || "Preview appears here..."; };
+    document.getElementById("bc-open-confirm").onclick = () => {
+      const msg = document.getElementById("bc-input").value.trim();
+      if (!msg) return showToast("Write an announcement first.");
+      openConfirm("Confirm Broadcast", "Send this Telegram message to all non-banned bot users?", async () => {
+        const res = await api("/api/owner/broadcast", { method: "POST", body: { message: msg } });
+        showToast(`Delivered ${res.delivered}/${res.sent} (${res.failed} failed)`);
+        loadDashboard();
+      });
     };
-    document.getElementById("rpm-save").onclick = async () => {
-      await api("/api/owner/settings", { method: "POST", body: { default_rpm: Number(document.getElementById("rpm-input").value) } });
-      load();
-    };
-    document.getElementById("ann-save").onclick = async () => {
-      await api("/api/owner/settings", { method: "POST", body: { announcement: document.getElementById("ann-input").value } });
-      load();
-    };
-    load();
+
+    document.getElementById("maint-btn").onclick = () => openConfirm(
+      "Toggle Maintenance Mode",
+      `${dashData.maintenance_mode ? "Disable" : "Enable"} maintenance mode across public bot and Mini App?`,
+      async () => { await api("/api/owner/settings", { method: "POST", body: { maintenance_mode: !dashData.maintenance_mode } }); loadDashboard(); }
+    );
+    document.getElementById("rpm-save").onclick = async () => { await api("/api/owner/settings", { method: "POST", body: { default_rpm: Number(document.getElementById("rpm-input").value) } }); showToast("Global RPM updated"); loadDashboard(); };
+    document.getElementById("ann-save").onclick = async () => { await api("/api/owner/settings", { method: "POST", body: { announcement: document.getElementById("ann-input").value } }); showToast("Banner updated"); loadDashboard(); };
+    document.getElementById("logout-btn").onclick = () => openConfirm("Secure Logout", "End your Owner Console session and revoke session token?", async () => {
+      try { await api("/api/owner/logout", { method: "POST" }); } catch (_) {}
+      sessionStorage.removeItem("mbr_owner_session");
+      ownerSession = "";
+      showAuthGate("Logged out safely. Re-open /owner inside @Dudamusicbot to authenticate.");
+    });
+
+    authenticateAndLoad();
   </script>
 </body>
 </html>

@@ -17,6 +17,9 @@ from aiogram.types import (
     FSInputFile,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    InlineQuery,
+    InlineQueryResultArticle,
+    InputTextMessageContent,
     MenuButtonWebApp,
     Message,
     WebAppInfo,
@@ -158,6 +161,7 @@ async def _send_track_audio(user_id: int, track_id: str, bot: Bot, target_chat_i
     except Exception as exc:
         await DB.log_event("error", user_id, f"send_audio:{type(exc).__name__}")
         await status_msg.edit_text(f"Could not send audio: {exc}")
+        raise
 
 
 async def _ensure_allowed(message: Message) -> int | None:
@@ -451,6 +455,65 @@ async def msg_plain_song(message: Message, bot: Bot) -> None:
         await _play_query(message, query, bot)
 
 
+async def _send_broadcast_to_users(text: str, bot: Bot) -> tuple[int, int, int]:
+    """Send an owner announcement to all non-banned users with Telegram-safe pacing."""
+    recipients = await DB.list_broadcast_recipients()
+    sent = len(recipients)
+    delivered = 0
+    failed = 0
+    for uid in recipients:
+        try:
+            await bot.send_message(chat_id=uid, text=f"Announcement from Music by Relax:\n\n{text}")
+            delivered += 1
+        except Exception:
+            failed += 1
+        await asyncio.sleep(0.05)
+    return sent, delivered, failed
+
+
+@router.inline_query()
+async def handle_inline_share(inline_query: InlineQuery, bot: Bot) -> None:
+    """Support native Telegram 'Choose Chat' song sharing via switchInlineQuery."""
+    q = (inline_query.query or "").strip()
+    me = await bot.me()
+    bot_user = me.username or ""
+    tracks: list[TrackRecord] = []
+    if q:
+        try:
+            tracks = await MUSIC.search_tracks(q, limit=5)
+            for t in tracks:
+                await DB.upsert_track(t)
+        except Exception:
+            tracks = []
+    elif inline_query.from_user:
+        sess = await DB.get_session(inline_query.from_user.id)
+        if sess.get("current_track"):
+            tracks = [TrackRecord(**sess["current_track"])]
+
+    articles: list[InlineQueryResultArticle] = []
+    for t in tracks:
+        kb = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [InlineKeyboardButton(text="Listen in Music by Relax", url=f"https://t.me/{bot_user}?start=player")]
+                if bot_user
+                else []
+            ]
+        )
+        articles.append(
+            InlineQueryResultArticle(
+                id=t.track_id,
+                title=t.title,
+                description=f"{t.artist} ({_format_duration(t.duration)})",
+                thumbnail_url=t.thumbnail or None,
+                input_message_content=InputTextMessageContent(
+                    message_text=f"🎵 {t.title}\n👤 {t.artist} ({_format_duration(t.duration)})\n🔗 {t.webpage_url}"
+                ),
+                reply_markup=kb if kb.inline_keyboard else None,
+            )
+        )
+    await inline_query.answer(articles, cache_time=15, is_personal=True)
+
+
 @router.callback_query(F.data.startswith("pick:"))
 async def cb_pick(query: CallbackQuery, bot: Bot) -> None:
     await query.answer()
@@ -574,7 +637,10 @@ async def main() -> None:
         raise RuntimeError("BOT_TOKEN environment variable is not set.")
 
     await DB.connect()
+    MUSIC.enable_youtube = (await DB.get_setting("enable_youtube", "1")) == "1"
+    MUSIC.enable_soundcloud = (await DB.get_setting("enable_soundcloud", "1")) == "1"
     bot = Bot(token=BOT_TOKEN)
+    me_info = await bot.me()
     dp = Dispatcher()
     dp.include_router(router)
 
@@ -587,6 +653,8 @@ async def main() -> None:
         rate_limiter=RATE_LIMITER,
         stream_secret=STREAM_SECRET,
         send_audio_cb=lambda uid, tid: _send_track_audio(uid, tid, bot),
+        broadcast_cb=lambda msg: _send_broadcast_to_users(msg, bot),
+        bot_username=me_info.username or "",
     )
 
     use_webhook = _is_https_public() and os.getenv("DISABLE_WEBHOOK", "0") != "1"

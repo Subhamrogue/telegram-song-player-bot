@@ -14,7 +14,9 @@ from music_service import MusicService
 from security import (
     SlidingWindowRateLimiter,
     VerifiedTelegramUser,
+    create_owner_session_token,
     create_stream_token,
+    verify_owner_session_token,
     verify_stream_token,
     verify_telegram_init_data,
 )
@@ -47,7 +49,13 @@ class PlaybackController:
         st = create_stream_token(user_id, track_id, self.bot_token, self.stream_secret)
         return f"/stream/{track_id}?st={st}&q={quality}"
 
-    async def build_user_state(self, user_id: int, is_owner: bool = False) -> dict[str, Any]:
+    async def build_user_state(
+        self,
+        user_id: int,
+        is_owner: bool = False,
+        bot_username: str = "",
+    ) -> dict[str, Any]:
+        del is_owner  # Owner privilege never exposed in public Mini App state
         prefs = await self.db.get_preferences(user_id)
         session = await self.db.get_session(user_id)
         current = session["current_track"]
@@ -56,7 +64,12 @@ class PlaybackController:
         )
         is_fav = await self.db.is_favorite(user_id, current["track_id"]) if current else False
         return {
-            "user": {"user_id": user_id, "is_owner": is_owner},
+            "user": {"user_id": user_id},
+            "bot_username": bot_username,
+            "features": {
+                "recommendations": (await self.db.get_setting("enable_recommendations", "1")) == "1",
+                "send_to_chat": (await self.db.get_setting("enable_send_to_chat", "1")) == "1",
+            },
             "preferences": prefs.to_dict(),
             "session": session,
             "stream_url": stream_url,
@@ -192,6 +205,10 @@ class PlaybackController:
         *,
         keep_manual: bool = True,
     ) -> None:
+        if (await self.db.get_setting("enable_recommendations", "1")) != "1":
+            if not keep_manual:
+                await self.db.clear_queue(user_id)
+            return
         history = await self.db.get_history(user_id, limit=25)
         favs = await self.db.list_favorites(user_id)
         exclude_ids = {t.track_id for t in history}
@@ -212,6 +229,8 @@ class PlaybackController:
 
     async def _refill_if_needed(self, user_id: int, seed: TrackRecord) -> None:
         async with self._lock(user_id):
+            if (await self.db.get_setting("enable_recommendations", "1")) != "1":
+                return
             queue = await self.db.get_queue(user_id)
             if len(queue) >= 3:
                 return
@@ -260,6 +279,21 @@ def _track_from_payload(payload: dict[str, Any]) -> TrackRecord:
     )
 
 
+def _read_process_memory_mb() -> str:
+    """Read Linux process RSS memory cleanly; return 'Unavailable' when not exposed."""
+    try:
+        status_path = Path("/proc/self/status")
+        if status_path.exists():
+            for line in status_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if line.startswith("VmRSS:"):
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1].isdigit():
+                        return f"{round(int(parts[1]) / 1024.0, 1)} MB"
+    except Exception:
+        pass
+    return "Unavailable"
+
+
 def create_player_app(
     *,
     db: MusicDatabase,
@@ -270,11 +304,14 @@ def create_player_app(
     rate_limiter: SlidingWindowRateLimiter | None = None,
     stream_secret: str = "",
     send_audio_cb: Callable[[int, str], Awaitable[None]] | None = None,
+    broadcast_cb: Callable[[str], Awaitable[tuple[int, int, int]]] | None = None,
+    bot_username: str = "",
     allowed_origins: set[str] | None = None,
 ) -> web.Application:
     """Create the aiohttp web application for the Mini App, streaming, and Owner Dashboard."""
     start_monotonic = time.monotonic()
     limiter = rate_limiter or SlidingWindowRateLimiter()
+    revoked_owner_jtis: set[str] = set()
 
     @web.middleware
     async def security_headers_middleware(request: web.Request, handler) -> web.StreamResponse:
@@ -294,7 +331,7 @@ def create_player_app(
         if origin and (not allowed_origins or origin in allowed_origins):
             resp.headers["Access-Control-Allow-Origin"] = origin
             resp.headers["Vary"] = "Origin"
-        resp.headers["Access-Control-Allow-Headers"] = "Content-Type, X-Telegram-Init-Data"
+        resp.headers["Access-Control-Allow-Headers"] = "Content-Type, X-Telegram-Init-Data, X-Owner-Session"
         resp.headers["Access-Control-Allow-Methods"] = "GET, POST, DELETE, OPTIONS"
         resp.headers["X-Content-Type-Options"] = "nosniff"
         resp.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
@@ -337,6 +374,25 @@ def create_player_app(
                 )
         return tg_user
 
+    async def _auth_owner(request: web.Request) -> int:
+        sess_tok = request.headers.get("X-Owner-Session", "").strip()
+        if sess_tok:
+            try:
+                return verify_owner_session_token(
+                    sess_tok,
+                    owner_ids,
+                    bot_token,
+                    stream_secret,
+                    revoked_jtis=revoked_owner_jtis,
+                )
+            except ValueError as exc:
+                raise web.HTTPUnauthorized(
+                    text='{"error":"' + str(exc).replace('"', "'") + '"}',
+                    content_type="application/json",
+                ) from exc
+        tg_user = await _auth_user(request, require_owner=True)
+        return tg_user.user_id
+
     async def handle_health(request: web.Request) -> web.Response:
         return web.json_response({"status": "ok", "uptime_sec": int(time.monotonic() - start_monotonic)})
 
@@ -351,7 +407,8 @@ def create_player_app(
 
     async def handle_me_state(request: web.Request) -> web.Response:
         user = await _auth_user(request)
-        payload = await controller.build_user_state(user.user_id, is_owner=user.user_id in owner_ids)
+        payload = await controller.build_user_state(user.user_id, bot_username=bot_username)
+        payload["user"] = {"user_id": user.user_id, "username": user.username, "first_name": user.first_name}
         if request.query.get("refresh_stream") == "1" and payload["session"]["current_track"]:
             music.invalidate_stream_url(payload["session"]["current_track"]["track_id"])
             payload["stream_url"] = controller.sign_stream_url(
@@ -548,6 +605,14 @@ def create_player_app(
             await db.delete_playlist(user.user_id, int(pid))
         return web.json_response({"playlists": await db.list_playlists(user.user_id)})
 
+    async def handle_playlist_remove_track(request: web.Request) -> web.Response:
+        user = await _auth_user(request)
+        pid = request.match_info["playlist_id"]
+        tid = request.match_info["track_id"]
+        if pid.isdigit():
+            await db.remove_track_from_playlist(user.user_id, int(pid), tid)
+        return web.json_response({"playlists": await db.list_playlists(user.user_id)})
+
     async def handle_preferences(request: web.Request) -> web.Response:
         user = await _auth_user(request)
         body = await request.json()
@@ -569,11 +634,14 @@ def create_player_app(
 
     async def handle_send_audio(request: web.Request) -> web.Response:
         user = await _auth_user(request)
+        if (await db.get_setting("enable_send_to_chat", "1")) != "1":
+            return web.json_response({"error": "Send to Chat is temporarily disabled by owner."}, status=403)
         track_id = request.match_info["track_id"]
         if not send_audio_cb:
             return web.json_response({"error": "Bot sender unavailable"}, status=503)
         await send_audio_cb(user.user_id, track_id)
-        return web.json_response({"ok": True})
+        await db.log_event("share", user.user_id, track_id)
+        return web.json_response({"ok": True, "track_id": track_id})
 
     async def handle_stream(request: web.Request) -> web.StreamResponse:
         track_id = request.match_info["track_id"]
@@ -595,32 +663,124 @@ def create_player_app(
             return web.json_response({"error": "Track stream unavailable."}, status=502)
         return web.FileResponse(path=filepath)
 
-    # --- Owner Dashboard APIs ---
+    # --- Owner Dashboard APIs (Strictly Private) ---
+    async def handle_owner_auth(request: web.Request) -> web.Response:
+        user = await _auth_user(request, require_owner=True)
+        tok, exp = create_owner_session_token(user.user_id, bot_token, stream_secret)
+        await db.log_event("owner_login", user.user_id, f"@{user.username or 'owner'}")
+        return web.json_response(
+            {
+                "owner_session": tok,
+                "expires_at": exp,
+                "owner_id": user.user_id,
+                "username": user.username,
+                "first_name": user.first_name,
+            }
+        )
+
+    async def handle_owner_logout(request: web.Request) -> web.Response:
+        owner_id = await _auth_owner(request)
+        sess_tok = request.headers.get("X-Owner-Session", "").strip()
+        parts = sess_tok.split(".")
+        if len(parts) == 4:
+            revoked_owner_jtis.add(parts[2])
+        await db.log_event("owner_logout", owner_id, "manual_logout")
+        return web.json_response({"ok": True})
+
     async def handle_owner_dashboard(request: web.Request) -> web.Response:
-        await _auth_user(request, require_owner=True)
+        await _auth_owner(request)
         metrics = await db.get_owner_metrics()
         metrics["cache"] = music.cache_stats()
         metrics["rate_limit_blocked"] = limiter.total_blocked
         metrics["uptime_sec"] = int(time.monotonic() - start_monotonic)
+        metrics["telemetry"] = {
+            "memory_rss": _read_process_memory_mb(),
+            "hosting_tier": "Render Free Web Service (512 MB RAM)",
+            "bandwidth_quota": "Unavailable (not exposed by Render runtime)",
+            "operating_cost": "$0.00 / mo (Render Free)",
+        }
         return web.json_response(metrics)
 
     async def handle_owner_ban(request: web.Request) -> web.Response:
-        await _auth_user(request, require_owner=True)
+        owner_id = await _auth_owner(request)
         body = await request.json()
-        await db.set_user_ban(int(body["user_id"]), bool(body["banned"]))
+        target_uid = int(body["user_id"])
+        banned = bool(body["banned"])
+        await db.set_user_ban(target_uid, banned)
+        await db.log_event("ban" if banned else "unban", owner_id, f"target={target_uid}")
+        return web.json_response({"ok": True})
+
+    async def handle_owner_user_limit(request: web.Request) -> web.Response:
+        owner_id = await _auth_owner(request)
+        body = await request.json()
+        target_uid = int(body["user_id"])
+        raw_limit = body.get("rate_limit_rpm")
+        limit = int(raw_limit) if raw_limit not in (None, "") else None
+        await db.set_user_rate_limit(target_uid, limit)
+        await db.log_event("user_limit", owner_id, f"target={target_uid} rpm={limit or 'default'}")
         return web.json_response({"ok": True})
 
     async def handle_owner_settings(request: web.Request) -> web.Response:
-        await _auth_user(request, require_owner=True)
+        owner_id = await _auth_owner(request)
         body = await request.json()
+        changed: list[str] = []
         if "maintenance_mode" in body:
             await db.set_setting("maintenance_mode", "1" if body["maintenance_mode"] else "0")
+            changed.append(f"maintenance={bool(body['maintenance_mode'])}")
         if "default_rpm" in body:
             rpm = max(5, min(300, int(body["default_rpm"])))
             await db.set_setting("default_rpm", str(rpm))
+            changed.append(f"rpm={rpm}")
         if "announcement" in body:
             await db.set_setting("announcement", str(body["announcement"]).strip()[:240])
+            changed.append("announcement")
+        if "enable_youtube" in body:
+            val = bool(body["enable_youtube"])
+            await db.set_setting("enable_youtube", "1" if val else "0")
+            music.enable_youtube = val
+            changed.append(f"yt={val}")
+        if "enable_soundcloud" in body:
+            val = bool(body["enable_soundcloud"])
+            await db.set_setting("enable_soundcloud", "1" if val else "0")
+            music.enable_soundcloud = val
+            changed.append(f"sc={val}")
+        if "enable_recommendations" in body:
+            val = bool(body["enable_recommendations"])
+            await db.set_setting("enable_recommendations", "1" if val else "0")
+            changed.append(f"recs={val}")
+        if "enable_send_to_chat" in body:
+            val = bool(body["enable_send_to_chat"])
+            await db.set_setting("enable_send_to_chat", "1" if val else "0")
+            changed.append(f"send={val}")
+        if changed:
+            await db.log_event("settings", owner_id, ", ".join(changed))
         return web.json_response({"ok": True})
+
+    async def handle_owner_broadcast(request: web.Request) -> web.Response:
+        owner_id = await _auth_owner(request)
+        body = await request.json()
+        msg = str(body.get("message") or "").strip()[:500]
+        if not msg:
+            return web.json_response({"error": "Broadcast message cannot be empty."}, status=400)
+        if not broadcast_cb:
+            return web.json_response({"error": "Telegram broadcast sender is unavailable in this environment."}, status=503)
+        sent, delivered, failed = await broadcast_cb(msg)
+        await db.record_broadcast(msg, sent, delivered, failed)
+        await db.log_event("broadcast", owner_id, f"sent={sent} ok={delivered} fail={failed}")
+        return web.json_response({"sent": sent, "delivered": delivered, "failed": failed})
+
+    async def handle_owner_cache_purge(request: web.Request) -> web.Response:
+        owner_id = await _auth_owner(request)
+        removed = music.purge_cache()
+        await db.log_event("cache_purge", owner_id, f"removed_files={removed}")
+        return web.json_response({"ok": True, "removed": removed})
+
+    async def handle_owner_remove_track(request: web.Request) -> web.Response:
+        owner_id = await _auth_owner(request)
+        tid = request.match_info["track_id"]
+        removed = music.clear_track_cache(tid)
+        await db.log_event("cache_purge", owner_id, f"track={tid} removed={removed}")
+        return web.json_response({"ok": True, "removed": removed})
 
     app.router.add_get("/", handle_health)
     app.router.add_get("/health", handle_health)
@@ -647,12 +807,19 @@ def create_player_app(
     app.router.add_post("/api/me/playlists/{playlist_id}/add", handle_playlist_add)
     app.router.add_post("/api/me/playlists/{playlist_id}/play", handle_playlist_play)
     app.router.add_delete("/api/me/playlists/{playlist_id}", handle_playlist_delete)
+    app.router.add_delete("/api/me/playlists/{playlist_id}/tracks/{track_id}", handle_playlist_remove_track)
     app.router.add_post("/api/me/preferences", handle_preferences)
     app.router.add_post("/api/me/history/clear", handle_history_clear)
     app.router.add_post("/api/me/send/{track_id}", handle_send_audio)
     app.router.add_get("/stream/{track_id}", handle_stream)
 
+    app.router.add_post("/api/owner/auth", handle_owner_auth)
+    app.router.add_post("/api/owner/logout", handle_owner_logout)
     app.router.add_get("/api/owner/dashboard", handle_owner_dashboard)
     app.router.add_post("/api/owner/ban", handle_owner_ban)
+    app.router.add_post("/api/owner/user-limit", handle_owner_user_limit)
     app.router.add_post("/api/owner/settings", handle_owner_settings)
+    app.router.add_post("/api/owner/broadcast", handle_owner_broadcast)
+    app.router.add_post("/api/owner/cache/purge", handle_owner_cache_purge)
+    app.router.add_delete("/api/owner/track/{track_id}", handle_owner_remove_track)
     return app

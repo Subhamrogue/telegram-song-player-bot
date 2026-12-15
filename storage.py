@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -173,6 +174,15 @@ class MusicDatabase:
             CREATE TABLE IF NOT EXISTS app_settings (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS broadcast_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                message TEXT NOT NULL,
+                sent_count INTEGER NOT NULL DEFAULT 0,
+                delivered_count INTEGER NOT NULL DEFAULT 0,
+                failed_count INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL DEFAULT (unixepoch())
             );
             """
         )
@@ -604,6 +614,17 @@ class MusicDatabase:
         await self.conn.commit()
         return cur.rowcount > 0
 
+    async def remove_track_from_playlist(self, user_id: int, playlist_id: int, track_id: str) -> bool:
+        own = await self.conn.execute("SELECT 1 FROM playlists WHERE id = ? AND user_id = ?", (playlist_id, user_id))
+        if not await own.fetchone():
+            return False
+        cur = await self.conn.execute(
+            "DELETE FROM playlist_tracks WHERE id = (SELECT id FROM playlist_tracks WHERE playlist_id = ? AND track_id = ? LIMIT 1)",
+            (playlist_id, track_id),
+        )
+        await self.conn.commit()
+        return cur.rowcount > 0
+
     async def record_search(self, user_id: int, query: str) -> None:
         cleaned = query.strip()[:120]
         if not cleaned:
@@ -648,14 +669,51 @@ class MusicDatabase:
         await self.conn.execute("UPDATE users SET is_banned = ? WHERE user_id = ?", (int(banned), user_id))
         await self.conn.commit()
 
+    async def set_user_rate_limit(self, user_id: int, rate_limit_rpm: int | None) -> None:
+        await self.ensure_user(user_id)
+        val = max(5, min(300, int(rate_limit_rpm))) if rate_limit_rpm is not None else None
+        await self.conn.execute("UPDATE users SET rate_limit_rpm = ? WHERE user_id = ?", (val, user_id))
+        await self.conn.commit()
+
+    async def list_broadcast_recipients(self) -> list[int]:
+        cur = await self.conn.execute("SELECT user_id FROM users WHERE is_banned = 0 ORDER BY last_active_at DESC")
+        return [int(r["user_id"]) for r in await cur.fetchall()]
+
+    async def record_broadcast(self, message: str, sent: int, delivered: int, failed: int) -> None:
+        await self.conn.execute(
+            "INSERT INTO broadcast_logs (message, sent_count, delivered_count, failed_count) VALUES (?, ?, ?, ?)",
+            (message[:500], sent, delivered, failed),
+        )
+        await self.conn.commit()
+
     async def get_owner_metrics(self) -> dict[str, Any]:
-        day_ago = int(time.time()) - 86400
+        now = int(time.time())
+        day_ago = now - 86400
+        month_ago = now - 30 * 86400
+        active_cutoff = now - 900
+
         total_users = int((await (await self.conn.execute("SELECT COUNT(*) AS c FROM users")).fetchone())["c"])
         dau = int(
             (await (await self.conn.execute("SELECT COUNT(*) AS c FROM users WHERE last_active_at >= ?", (day_ago,))).fetchone())["c"]
         )
+        mau = int(
+            (await (await self.conn.execute("SELECT COUNT(*) AS c FROM users WHERE last_active_at >= ?", (month_ago,))).fetchone())["c"]
+        )
+        active_sessions = int(
+            (
+                await (
+                    await self.conn.execute(
+                        "SELECT COUNT(*) AS c FROM playback_sessions WHERE current_track_id IS NOT NULL AND updated_at >= ?",
+                        (active_cutoff,),
+                    )
+                ).fetchone()
+            )["c"]
+        )
         total_plays = int(
             (await (await self.conn.execute("SELECT COUNT(*) AS c FROM playback_history")).fetchone())["c"]
+        )
+        total_shares = int(
+            (await (await self.conn.execute("SELECT COUNT(*) AS c FROM app_events WHERE event_type = 'share'")).fetchone())["c"]
         )
         total_errors = int(
             (await (await self.conn.execute("SELECT COUNT(*) AS c FROM app_events WHERE event_type = 'error'")).fetchone())["c"]
@@ -664,6 +722,62 @@ class MusicDatabase:
             "SELECT LOWER(query) AS q, COUNT(*) AS c FROM search_history GROUP BY LOWER(query) ORDER BY c DESC LIMIT 8"
         )
         popular_searches = [{"query": str(r["q"]), "count": int(r["c"])} for r in await pop_cur.fetchall()]
+
+        top_tr_cur = await self.conn.execute(
+            """
+            SELECT t.track_id, t.title, t.artist, t.thumbnail, COUNT(*) AS plays
+            FROM playback_history h
+            JOIN tracks t ON t.track_id = h.track_id
+            GROUP BY t.track_id
+            ORDER BY plays DESC
+            LIMIT 6
+            """
+        )
+        popular_tracks = [
+            {
+                "track_id": str(r["track_id"]),
+                "title": str(r["title"]),
+                "artist": str(r["artist"]),
+                "thumbnail": str(r["thumbnail"]),
+                "plays": int(r["plays"]),
+            }
+            for r in await top_tr_cur.fetchall()
+        ]
+
+        top_art_cur = await self.conn.execute(
+            """
+            SELECT t.artist, COUNT(*) AS plays
+            FROM playback_history h
+            JOIN tracks t ON t.track_id = h.track_id
+            WHERE t.artist != '' AND t.artist != 'Unknown Artist'
+            GROUP BY t.artist
+            ORDER BY plays DESC
+            LIMIT 6
+            """
+        )
+        popular_artists = [{"artist": str(r["artist"]), "plays": int(r["plays"])} for r in await top_art_cur.fetchall()]
+
+        week_ago = now - 6 * 86400
+        hist_ts_cur = await self.conn.execute(
+            "SELECT played_at FROM playback_history WHERE played_at >= ?", (week_ago - 86400,)
+        )
+        day_buckets: dict[str, int] = {}
+        for offset in range(6, -1, -1):
+            d = datetime.datetime.fromtimestamp(now - offset * 86400, tz=datetime.timezone.utc).strftime("%Y-%m-%d")
+            day_buckets[d] = 0
+        for r in await hist_ts_cur.fetchall():
+            d = datetime.datetime.fromtimestamp(int(r["played_at"]), tz=datetime.timezone.utc).strftime("%Y-%m-%d")
+            if d in day_buckets:
+                day_buckets[d] += 1
+        daily_plays = [
+            {
+                "date": d,
+                "label": datetime.datetime.strptime(d, "%Y-%m-%d").strftime("%a"),
+                "count": cnt,
+            }
+            for d, cnt in day_buckets.items()
+        ]
+
         err_cur = await self.conn.execute(
             "SELECT user_id, detail, created_at FROM app_events WHERE event_type = 'error' ORDER BY id DESC LIMIT 15"
         )
@@ -671,8 +785,28 @@ class MusicDatabase:
             {"user_id": r["user_id"], "detail": str(r["detail"]), "created_at": int(r["created_at"])}
             for r in await err_cur.fetchall()
         ]
+
+        audit_cur = await self.conn.execute(
+            "SELECT user_id, event_type, detail, created_at FROM app_events WHERE event_type IN ('owner_login','owner_logout','ban','unban','user_limit','broadcast','settings','rate_limit','cache_purge') ORDER BY id DESC LIMIT 20"
+        )
+        audit_logs = [
+            {
+                "user_id": r["user_id"],
+                "event_type": str(r["event_type"]),
+                "detail": str(r["detail"]),
+                "created_at": int(r["created_at"]),
+            }
+            for r in await audit_cur.fetchall()
+        ]
+
         users_cur = await self.conn.execute(
-            "SELECT user_id, username, first_name, is_banned, last_active_at FROM users ORDER BY last_active_at DESC LIMIT 30"
+            """
+            SELECT u.user_id, u.username, u.first_name, u.is_banned, u.rate_limit_rpm, u.last_active_at,
+                   (SELECT COUNT(*) FROM playback_history h WHERE h.user_id = u.user_id) AS play_count
+            FROM users u
+            ORDER BY u.last_active_at DESC
+            LIMIT 60
+            """
         )
         recent_users = [
             {
@@ -680,21 +814,51 @@ class MusicDatabase:
                 "username": str(r["username"]),
                 "first_name": str(r["first_name"]),
                 "is_banned": bool(r["is_banned"]),
+                "rate_limit_rpm": r["rate_limit_rpm"],
                 "last_active_at": int(r["last_active_at"]),
+                "play_count": int(r["play_count"]),
             }
             for r in await users_cur.fetchall()
         ]
+
+        bc_cur = await self.conn.execute(
+            "SELECT id, message, sent_count, delivered_count, failed_count, created_at FROM broadcast_logs ORDER BY id DESC LIMIT 10"
+        )
+        recent_broadcasts = [
+            {
+                "id": int(r["id"]),
+                "message": str(r["message"]),
+                "sent": int(r["sent_count"]),
+                "delivered": int(r["delivered_count"]),
+                "failed": int(r["failed_count"]),
+                "created_at": int(r["created_at"]),
+            }
+            for r in await bc_cur.fetchall()
+        ]
+
         return {
             "total_users": total_users,
             "daily_active_users": dau,
+            "monthly_active_users": mau,
+            "active_sessions": active_sessions,
             "total_songs_played": total_plays,
+            "total_songs_shared": total_shares,
             "playback_errors": total_errors,
             "popular_searches": popular_searches,
+            "popular_tracks": popular_tracks,
+            "popular_artists": popular_artists,
+            "daily_plays": daily_plays,
             "recent_errors": recent_errors,
+            "audit_logs": audit_logs,
             "recent_users": recent_users,
+            "recent_broadcasts": recent_broadcasts,
             "maintenance_mode": (await self.get_setting("maintenance_mode", "0")) == "1",
             "default_rpm": int(await self.get_setting("default_rpm", "45")),
             "announcement": await self.get_setting("announcement", ""),
+            "enable_youtube": (await self.get_setting("enable_youtube", "1")) == "1",
+            "enable_soundcloud": (await self.get_setting("enable_soundcloud", "1")) == "1",
+            "enable_recommendations": (await self.get_setting("enable_recommendations", "1")) == "1",
+            "enable_send_to_chat": (await self.get_setting("enable_send_to_chat", "1")) == "1",
         }
 
     @staticmethod

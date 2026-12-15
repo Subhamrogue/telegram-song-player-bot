@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import secrets
 import socket
 import time
 from collections import defaultdict, deque
@@ -146,6 +147,50 @@ def validate_public_url(raw_url: str) -> str:
         except OSError:
             pass
     return cleaned
+
+
+def create_owner_session_token(
+    user_id: int,
+    bot_token: str,
+    secret: str = "",
+    ttl_seconds: int = 3600,
+    now_ts: int | None = None,
+) -> tuple[str, int]:
+    """Issue a signed, short-lived Owner Console session token with a revocable nonce."""
+    exp = (now_ts if now_ts is not None else int(time.time())) + ttl_seconds
+    jti = secrets.token_hex(8)
+    payload = f"owner:{user_id}:{exp}:{jti}"
+    sig = hmac.new(_derive_stream_key(bot_token, secret), payload.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
+    return f"{user_id}.{exp}.{jti}.{sig}", exp
+
+
+def verify_owner_session_token(
+    token: str,
+    owner_ids: set[int],
+    bot_token: str,
+    secret: str = "",
+    now_ts: int | None = None,
+    revoked_jtis: set[str] | None = None,
+) -> int:
+    """Validate an Owner Console session token, ownership, expiry, and revocation."""
+    parts = (token or "").split(".")
+    if len(parts) != 4 or not parts[0].isdigit() or not parts[1].isdigit():
+        raise ValueError("Invalid owner session token.")
+    user_id = int(parts[0])
+    if user_id not in owner_ids:
+        raise ValueError("Owner access required.")
+    exp = int(parts[1])
+    jti = parts[2]
+    if revoked_jtis and jti in revoked_jtis:
+        raise ValueError("Owner session has been logged out.")
+    current = now_ts if now_ts is not None else int(time.time())
+    if current > exp:
+        raise ValueError("Owner session expired. Please authenticate again.")
+    payload = f"owner:{user_id}:{exp}:{jti}"
+    expected = hmac.new(_derive_stream_key(bot_token, secret), payload.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
+    if not hmac.compare_digest(expected, parts[3]):
+        raise ValueError("Owner session signature mismatch.")
+    return user_id
 
 
 class SlidingWindowRateLimiter:
