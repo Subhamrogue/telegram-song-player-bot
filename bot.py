@@ -14,9 +14,13 @@ from aiogram.filters import Command, CommandObject
 from aiogram.types import (
     BotCommand,
     CallbackQuery,
+    ChosenInlineResult,
     FSInputFile,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    InlineQuery,
+    InlineQueryResultArticle,
+    InputTextMessageContent,
     MenuButtonWebApp,
     Message,
     WebAppInfo,
@@ -63,6 +67,8 @@ def _derive_webhook_secret(bot_token: str) -> str:
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 DOWNLOAD_DIR = Path(os.getenv("DOWNLOAD_DIR", "downloads"))
 DB_PATH = Path(os.getenv("DB_PATH", "music_bot.db"))
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
+DB_SCHEMA = os.getenv("DB_SCHEMA", "public").strip() or "public"
 MAX_DURATION_SEC = int(os.getenv("MAX_DURATION_SEC", "600"))
 MAX_CACHE_MB = int(os.getenv("MAX_CACHE_MB", "250"))
 PLAYER_PORT = int(os.getenv("PORT") or os.getenv("PLAYER_PORT", "8080"))
@@ -71,7 +77,7 @@ PLAYER_BASE_URL = _resolve_player_base_url(PLAYER_PORT)
 OWNER_IDS = _parse_owner_ids()
 STREAM_SECRET = os.getenv("STREAM_SECRET", "").strip()
 
-DB = MusicDatabase(DB_PATH)
+DB = MusicDatabase(DATABASE_URL or DB_PATH, db_schema=DB_SCHEMA)
 MUSIC = MusicService(
     download_dir=DOWNLOAD_DIR,
     max_duration_sec=MAX_DURATION_SEC,
@@ -158,6 +164,7 @@ async def _send_track_audio(user_id: int, track_id: str, bot: Bot, target_chat_i
     except Exception as exc:
         await DB.log_event("error", user_id, f"send_audio:{type(exc).__name__}")
         await status_msg.edit_text(f"Could not send audio: {exc}")
+        raise
 
 
 async def _ensure_allowed(message: Message) -> int | None:
@@ -180,11 +187,20 @@ async def _ensure_allowed(message: Message) -> int | None:
 
 
 @router.message(Command("start", "help"))
-async def cmd_start(message: Message, bot: Bot) -> None:
+async def cmd_start(message: Message, command: CommandObject, bot: Bot) -> None:
     uid = await _ensure_allowed(message)
     if uid is None:
         return
     me = await bot.me()
+    args = (command.args or "").strip()
+    if args.startswith("play_"):
+        tid = args[5:].strip()
+        trk = await DB.get_track(tid)
+        if trk:
+            st = await CONTROLLER.play_track(uid, trk, seed_query=trk.title, reset_recommendations=True)
+            txt, mk = _player_card(trk, len(st["session"]["queue"]), message.chat.type, me.username or "")
+            await message.answer(txt, reply_markup=mk)
+            return
     rows: list[list[InlineKeyboardButton]] = []
     open_btn = _open_player_button(message.chat.type, me.username or "")
     if open_btn:
@@ -451,6 +467,71 @@ async def msg_plain_song(message: Message, bot: Bot) -> None:
         await _play_query(message, query, bot)
 
 
+async def _send_broadcast_to_users(text: str, bot: Bot) -> tuple[int, int, int]:
+    """Send an owner announcement to all non-banned users with Telegram-safe pacing."""
+    recipients = await DB.list_broadcast_recipients()
+    sent = len(recipients)
+    delivered = 0
+    failed = 0
+    for uid in recipients:
+        try:
+            await bot.send_message(chat_id=uid, text=f"Announcement from Music by Relax:\n\n{text}")
+            delivered += 1
+        except Exception:
+            failed += 1
+        await asyncio.sleep(0.05)
+    return sent, delivered, failed
+
+
+@router.inline_query()
+async def handle_inline_share(inline_query: InlineQuery, bot: Bot) -> None:
+    """Support native Telegram 'Choose Chat' song sharing via switchInlineQuery."""
+    q = (inline_query.query or "").strip()
+    me = await bot.me()
+    bot_user = me.username or ""
+    tracks: list[TrackRecord] = []
+    if q:
+        try:
+            tracks = await MUSIC.search_tracks(q, limit=5)
+            for t in tracks:
+                await DB.upsert_track(t)
+        except Exception:
+            tracks = []
+    elif inline_query.from_user:
+        sess = await DB.get_session(inline_query.from_user.id)
+        if sess.get("current_track"):
+            tracks = [TrackRecord(**sess["current_track"])]
+
+    articles: list[InlineQueryResultArticle] = []
+    for t in tracks:
+        share_url = f"https://t.me/{bot_user}?start=play_{t.track_id}" if bot_user else ""
+        kb = InlineKeyboardMarkup(
+            inline_keyboard=[[InlineKeyboardButton(text="Listen in Music by Relax", url=share_url)]]
+            if share_url
+            else []
+        )
+        articles.append(
+            InlineQueryResultArticle(
+                id=t.track_id,
+                title=t.title,
+                description=f"{t.artist} ({_format_duration(t.duration)})",
+                thumbnail_url=t.thumbnail or None,
+                input_message_content=InputTextMessageContent(
+                    message_text=f"🎵 {t.title}\n👤 {t.artist} ({_format_duration(t.duration)})\n🔗 {share_url or t.webpage_url}"
+                ),
+                reply_markup=kb if kb.inline_keyboard else None,
+            )
+        )
+    await inline_query.answer(articles, cache_time=15, is_personal=True)
+
+
+@router.chosen_inline_result()
+async def handle_chosen_inline_result(chosen: ChosenInlineResult) -> None:
+    """Log inline share only after the user actually sends a result in a chat."""
+    if chosen.from_user and chosen.result_id:
+        await DB.log_event("share", chosen.from_user.id, f"inline:{chosen.result_id}")
+
+
 @router.callback_query(F.data.startswith("pick:"))
 async def cb_pick(query: CallbackQuery, bot: Bot) -> None:
     await query.answer()
@@ -574,7 +655,13 @@ async def main() -> None:
         raise RuntimeError("BOT_TOKEN environment variable is not set.")
 
     await DB.connect()
+    if DB.is_postgres and DB_PATH.is_file():
+        mig = await DB.migrate_from_sqlite(DB_PATH)
+        logger.info("SQLite -> PostgreSQL migration status: %s", mig)
+    MUSIC.enable_youtube = (await DB.get_setting("enable_youtube", "1")) == "1"
+    MUSIC.enable_soundcloud = (await DB.get_setting("enable_soundcloud", "1")) == "1"
     bot = Bot(token=BOT_TOKEN)
+    me_info = await bot.me()
     dp = Dispatcher()
     dp.include_router(router)
 
@@ -587,10 +674,23 @@ async def main() -> None:
         rate_limiter=RATE_LIMITER,
         stream_secret=STREAM_SECRET,
         send_audio_cb=lambda uid, tid: _send_track_audio(uid, tid, bot),
+        broadcast_cb=lambda msg: _send_broadcast_to_users(msg, bot),
+        bot_username=me_info.username or "",
     )
 
-    use_webhook = _is_https_public() and os.getenv("DISABLE_WEBHOOK", "0") != "1"
-    if use_webhook:
+    web_only = os.getenv("WEB_ONLY", "0") == "1"
+    use_webhook = _is_https_public() and os.getenv("DISABLE_WEBHOOK", "0") != "1" and not web_only
+    if web_only:
+        runner = web.AppRunner(app)
+        await runner.setup()
+        await web.TCPSite(runner, PLAYER_HOST, PLAYER_PORT).start()
+        logger.info("Staging WEB_ONLY server listening on %s:%s (%s/app) — webhook/polling skipped", PLAYER_HOST, PLAYER_PORT, PLAYER_BASE_URL)
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await runner.cleanup()
+            await DB.close()
+    elif use_webhook:
         secret = _derive_webhook_secret(BOT_TOKEN)
 
         async def _on_startup(bot: Bot) -> None:

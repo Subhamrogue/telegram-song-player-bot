@@ -350,6 +350,91 @@ class TestProductionAppAndConcurrency(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await health.json())["status"], "ok")
         fake_bot.set_my_commands.assert_awaited()
 
+    async def test_owner_auth_logout_isolation_broadcast_and_playlist_remove(self) -> None:
+        hdr_a = {"X-Telegram-Init-Data": build_signed_init_data(1001, username="alice")}
+        hdr_owner = {"X-Telegram-Init-Data": build_signed_init_data(9999, username="owner")}
+
+        # Public player state must not leak owner privileges or /owner links
+        me_state = await (await self.client.get("/api/me/state", headers=hdr_owner)).json()
+        self.assertNotIn("is_owner", me_state["user"])
+        public_html = Path(__file__).resolve().parent.parent / "frontend" / "index.html"
+        self.assertNotIn("/owner", public_html.read_text(encoding="utf-8"))
+
+        # Playlist add & remove track
+        t1 = make_track("pltrk1", "Kesariya", "Arijit Singh")
+        pl = await (await self.client.post("/api/me/playlists", headers=hdr_a, json={"name": "Mix"})).json()
+        pid = pl["playlists"][0]["id"]
+        await self.client.post(f"/api/me/playlists/{pid}/add", headers=hdr_a, json={"track": t1.to_dict()})
+        rem = await (await self.client.delete(f"/api/me/playlists/{pid}/tracks/pltrk1", headers=hdr_a)).json()
+        self.assertEqual(len(rem["playlists"][0]["tracks"]), 0)
+
+        # Owner auth -> session token works -> logout revokes token
+        self.assertEqual((await self.client.post("/api/owner/auth", headers=hdr_a)).status, 403)
+        auth_res = await self.client.post("/api/owner/auth", headers=hdr_owner)
+        self.assertEqual(auth_res.status, 200)
+        sess_tok = (await auth_res.json())["owner_session"]
+        sess_hdr = {"X-Owner-Session": sess_tok}
+        self.assertEqual((await self.client.get("/api/owner/dashboard", headers=sess_hdr)).status, 200)
+
+        # Per-user rate limit & settings
+        self.assertEqual(
+            (await self.client.post("/api/owner/user-limit", headers=sess_hdr, json={"user_id": 1001, "rate_limit_rpm": 25})).status,
+            200,
+        )
+        self.assertEqual(
+            (await self.client.post("/api/owner/settings", headers=sess_hdr, json={"enable_soundcloud": False, "enable_recommendations": True})).status,
+            200,
+        )
+        self.assertFalse(self.music.enable_soundcloud)
+
+        # Logout revokes session token
+        self.assertEqual((await self.client.post("/api/owner/logout", headers=sess_hdr)).status, 200)
+        self.assertEqual((await self.client.get("/api/owner/dashboard", headers=sess_hdr)).status, 401)
+
+    async def test_broadcast_and_send_to_chat_logging(self) -> None:
+        hdr_a = {"X-Telegram-Init-Data": build_signed_init_data(1001, username="alice")}
+        hdr_owner = {"X-Telegram-Init-Data": build_signed_init_data(9999, username="owner")}
+        sent_calls: list[tuple[int, str]] = []
+
+        async def _fake_send(uid: int, tid: str) -> None:
+            sent_calls.append((uid, tid))
+
+        async def _fake_bc(msg: str) -> tuple[int, int, int]:
+            return (3, 2, 1)
+
+        app2 = create_player_app(
+            db=self.db,
+            music=self.music,
+            controller=self.controller,
+            bot_token=TEST_BOT_TOKEN,
+            owner_ids={9999},
+            rate_limiter=self.limiter,
+            send_audio_cb=_fake_send,
+            broadcast_cb=_fake_bc,
+            bot_username="Dudamusicbot",
+        )
+        async with TestClient(TestServer(app2)) as cli:
+            res = await cli.post("/api/me/send/trk1", headers=hdr_a)
+            self.assertEqual(res.status, 200)
+            self.assertEqual(sent_calls, [(1001, "trk1")])
+
+            bc = await cli.post("/api/owner/broadcast", headers=hdr_owner, json={"message": "Live mix update"})
+            self.assertEqual(bc.status, 200)
+            bc_json = await bc.json()
+            self.assertEqual((bc_json["sent"], bc_json["delivered"], bc_json["failed"]), (3, 2, 1))
+
+            dash = await (await cli.get("/api/owner/dashboard", headers=hdr_owner)).json()
+            self.assertGreaterEqual(dash["total_songs_shared"], 1)
+            self.assertEqual(dash["recent_broadcasts"][0]["delivered"], 2)
+            self.assertIn("db_engine", dash["telemetry"])
+
+    def test_postgres_sql_translator_and_schema_guard(self) -> None:
+        from storage import _to_pg_sql
+
+        self.assertEqual(_to_pg_sql("SELECT * FROM users WHERE user_id = ? AND theme = ?"), "SELECT * FROM users WHERE user_id = $1 AND theme = $2")
+        with self.assertRaises(ValueError):
+            MusicDatabase("postgresql://user:pass@host/db", db_schema="bad;schema")
+
 
 if __name__ == "__main__":
     unittest.main()

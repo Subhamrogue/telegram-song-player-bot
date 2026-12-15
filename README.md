@@ -1,10 +1,10 @@
-# PulseWave — Telegram Music Bot & Mini App
+# Music by Relax — Telegram Music Bot & Mini App
 
 [![Tests](https://github.com/berelaxwithmrrelax-cell/telegram-song-player-bot/actions/workflows/ci.yml/badge.svg)](https://github.com/berelaxwithmrrelax-cell/telegram-song-player-bot/actions/workflows/ci.yml)
 [![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 
-A production-ready, multi-user Telegram Music Bot and **5-tab Telegram Mini App** (`aiogram` + `aiohttp` + `aiosqlite` + `yt-dlp` + `ffmpeg`). Plays songs inside Telegram with a **dynamic related-song recommendation engine**, true **Next / Previous history navigation**, persistent per-user libraries, and an authenticated **Owner Dashboard**.
+A production-ready, multi-user Telegram Music Bot and **Aurora Glassmorphism Telegram Mini App** (`aiogram` + `aiohttp` + `asyncpg`/`aiosqlite` + `yt-dlp` + `ffmpeg`). Plays songs inside Telegram with a **dynamic related-song recommendation engine**, true **Next / Previous history navigation**, persistent per-user libraries backed by PostgreSQL/SQLite, and a private **Owner Console**.
 
 <p align="center">
   <img src="docs/pulsewave-preview.png" alt="PulseWave Telegram Mini App Player" width="320" />
@@ -18,7 +18,7 @@ A production-ready, multi-user Telegram Music Bot and **5-tab Telegram Mini App*
   - **Library:** Liked songs, custom playlists, listening history
   - **Settings:** Dark/Light theme, Autoplay toggle, Audio quality (`high/medium/low`), Clear history
 - **Dynamic Recommendation Engine:** Uses YouTube Mix Radio (`RD{video_id}`) + metadata-aware scoring, deduplication, history filtering, and artist diversity capping — zero hardcoded playlists
-- **Security & Multi-User Isolation:** Server-side HMAC-SHA256 `Telegram.WebApp.initData` validation, short-lived signed `/stream` tokens, sliding-window rate limiter, SSRF URL validation, and independent SQLite user sessions
+- **Security & Multi-User Isolation:** Server-side HMAC-SHA256 `Telegram.WebApp.initData` validation, short-lived signed `/stream` tokens, revocable `X-Owner-Session` tokens, sliding-window rate limiter, SSRF URL validation, and independent PostgreSQL/SQLite user sessions
 - **Webhook + Polling Dual Mode:** Auto-enables Telegram Webhooks + Menu Button when deployed on HTTPS (`RENDER_EXTERNAL_URL` / `RAILWAY_PUBLIC_DOMAIN` / `PLAYER_BASE_URL`)
 - **Private Owner Dashboard (`/owner`):** Protected by `OWNER_IDS` + `initData` for live metrics, user ban/unban, rate-limit config, maintenance mode, and announcements
 
