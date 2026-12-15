@@ -225,14 +225,14 @@ def _has_yt_cookies() -> bool:
     return bool(_resolve_cookies_path())
 
 
-def _base_ydl_opts(use_yt_alt_clients: bool = False) -> dict[str, Any]:
+def _base_ydl_opts(use_yt_alt_clients: bool = False, *, fast: bool = False) -> dict[str, Any]:
     opts: dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
         "logger": _QuietYdlLogger(),
-        "socket_timeout": 15,
-        "retries": 2,
-        "fragment_retries": 2,
+        "socket_timeout": 8 if fast else 12,
+        "retries": 1,
+        "fragment_retries": 1,
     }
     cookie_path = _resolve_cookies_path()
     if cookie_path:
@@ -259,6 +259,7 @@ class MusicService:
         self._search_cache: dict[tuple[str, int], tuple[float, list[TrackRecord]]] = {}
         self._stream_cache: dict[tuple[str, str], tuple[str, float]] = {}
         self._download_locks: dict[str, asyncio.Lock] = {}
+        self._failed_downloads: dict[str, float] = {}
         self.api_calls: int = 0
         self.cache_hits: int = 0
         self.enable_youtube: bool = True
@@ -353,7 +354,7 @@ class MusicService:
             for nw in EXTRA_SEARCH_NOISE + MODIFIER_WORDS:
                 if nw in tl and nw not in q_low:
                     score -= 3.0
-            if t.duration and t.duration > self.max_duration_sec:
+            if t.duration and (t.duration < 45 or t.duration > self.max_duration_sec):
                 score -= 2.5
             if is_sc and not _has_yt_cookies() and recall >= 0.65:
                 score += 0.6
@@ -413,7 +414,8 @@ class MusicService:
     async def ensure_downloaded(self, track: TrackRecord, quality: str = "high") -> Path:
         """Download audio into LRU-bounded local cache for reliable seeking & Telegram sending."""
         fmt_key = quality if quality in QUALITY_FORMATS else "high"
-        lock = self._download_locks.setdefault(f"{track.track_id}:{fmt_key}", asyncio.Lock())
+        fail_key = f"{track.track_id}:{fmt_key}"
+        lock = self._download_locks.setdefault(fail_key, asyncio.Lock())
         async with lock:
             existing = self._find_cached_file(track.track_id, fmt_key)
             if existing and existing.exists():
@@ -421,10 +423,19 @@ class MusicService:
                 self.cache_hits += 1
                 return existing
 
-            filepath = await asyncio.wait_for(
-                asyncio.to_thread(self._sync_download, track, fmt_key),
-                timeout=45.0,
-            )
+            failed_until = self._failed_downloads.get(fail_key, 0.0)
+            if failed_until > time.monotonic():
+                raise RuntimeError("Track stream temporarily unavailable.")
+
+            try:
+                filepath = await asyncio.wait_for(
+                    asyncio.to_thread(self._sync_download, track, fmt_key),
+                    timeout=26.0,
+                )
+            except Exception:
+                self._failed_downloads[fail_key] = time.monotonic() + 180.0
+                raise
+            self._failed_downloads.pop(fail_key, None)
             self._evict_lru_cache()
             return filepath
 
@@ -442,7 +453,7 @@ class MusicService:
         if not queries:
             return []
         opts = {
-            **_base_ydl_opts(),
+            **_base_ydl_opts(fast=True),
             "extract_flat": True,
             "skip_download": True,
         }
@@ -467,10 +478,10 @@ class MusicService:
         scored: list[tuple[float, str]] = []
         seen_urls: set[str] = set()
 
-        for q_idx, q in enumerate(queries[:3]):
+        for q_idx, q in enumerate(queries[:2]):
             try:
                 with yt_dlp.YoutubeDL(opts) as ydl:
-                    data = ydl.extract_info(f"scsearch8:{q}", download=False)
+                    data = ydl.extract_info(f"scsearch6:{q}", download=False)
             except Exception:
                 continue
             entries = [e for e in ((data or {}).get("entries") or []) if e and (e.get("webpage_url") or e.get("url"))]
@@ -605,6 +616,8 @@ class MusicService:
 
     def clear_track_cache(self, track_id: str) -> int:
         self.invalidate_stream_url(track_id)
+        for k in [key for key in self._failed_downloads if key.startswith(f"{track_id}:")]:
+            self._failed_downloads.pop(k, None)
         if not self.download_dir.exists():
             return 0
         removed = 0
@@ -616,6 +629,7 @@ class MusicService:
 
     def purge_cache(self) -> int:
         self._stream_cache.clear()
+        self._failed_downloads.clear()
         if not self.download_dir.exists():
             return 0
         removed = 0
