@@ -291,6 +291,11 @@ class MusicDatabase:
                 failed_count INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL DEFAULT (unixepoch())
             );
+
+            CREATE TABLE IF NOT EXISTS revoked_owner_sessions (
+                jti TEXT PRIMARY KEY,
+                expires_at INTEGER NOT NULL
+            );
             """
         )
         await self._conn.commit()
@@ -309,6 +314,7 @@ class MusicDatabase:
             "app_events",
             "app_settings",
             "broadcast_logs",
+            "revoked_owner_sessions",
             "schema_migrations",
         )
         stmts = [
@@ -441,6 +447,12 @@ class MusicDatabase:
                 delivered_count INTEGER NOT NULL DEFAULT 0,
                 failed_count INTEGER NOT NULL DEFAULT 0,
                 created_at BIGINT NOT NULL DEFAULT EXTRACT(EPOCH FROM NOW())::BIGINT
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS revoked_owner_sessions (
+                jti TEXT PRIMARY KEY,
+                expires_at BIGINT NOT NULL
             )
             """,
             "INSERT INTO schema_migrations (version) VALUES ('v1_core_tables') ON CONFLICT (version) DO NOTHING",
@@ -1036,6 +1048,27 @@ class MusicDatabase:
             (user_id, event_type, detail[:300], int(time.time())),
         )
 
+    async def revoke_owner_session(self, jti: str, expires_at: int) -> None:
+        now = int(time.time())
+        await self._execute("DELETE FROM revoked_owner_sessions WHERE expires_at < ?", (now,))
+        await self._execute(
+            """
+            INSERT INTO revoked_owner_sessions (jti, expires_at) VALUES (?, ?)
+            ON CONFLICT(jti) DO UPDATE SET expires_at = excluded.expires_at
+            """,
+            (jti, int(expires_at)),
+        )
+
+    async def is_owner_session_revoked(self, jti: str) -> bool:
+        if not jti:
+            return False
+        now = int(time.time())
+        row = await self._fetchone(
+            "SELECT 1 AS ok FROM revoked_owner_sessions WHERE jti = ? AND expires_at >= ?",
+            (jti, now),
+        )
+        return row is not None
+
     async def get_setting(self, key: str, default: str = "") -> str:
         row = await self._fetchone("SELECT value FROM app_settings WHERE key = ?", (key,))
         return str(row["value"]) if row else default
@@ -1196,12 +1229,24 @@ class MusicDatabase:
             )
         ]
 
+        full_plays = int((await self._fetchone("SELECT COUNT(*) AS c FROM app_events WHERE event_type = 'play_full'"))["c"])
+        preview_plays = int((await self._fetchone("SELECT COUNT(*) AS c FROM app_events WHERE event_type = 'play_preview'"))["c"])
+        unavail_count = int((await self._fetchone("SELECT COUNT(*) AS c FROM app_events WHERE event_type = 'track_unavailable'"))["c"])
+        stream_attempts = full_plays + preview_plays + total_errors
+        success_rate = round(((full_plays + preview_plays) / stream_attempts) * 100.0, 1) if stream_attempts else 100.0
+        failure_rate = round((total_errors / stream_attempts) * 100.0, 1) if stream_attempts else 0.0
+
         return {
             "total_users": total_users,
             "daily_active_users": dau,
             "monthly_active_users": mau,
             "active_sessions": active_sessions,
             "total_songs_played": total_plays,
+            "full_length_plays": full_plays,
+            "preview_plays": preview_plays,
+            "unavailable_tracks_count": unavail_count,
+            "playback_success_rate": success_rate,
+            "playback_failure_rate": failure_rate,
             "total_songs_shared": total_shares,
             "playback_errors": total_errors,
             "popular_searches": popular_searches,

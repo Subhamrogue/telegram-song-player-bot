@@ -448,7 +448,7 @@ def create_player_app(
         sess_tok = request.headers.get("X-Owner-Session", "").strip()
         if sess_tok:
             try:
-                return verify_owner_session_token(
+                owner_id = verify_owner_session_token(
                     sess_tok,
                     owner_ids,
                     bot_token,
@@ -460,6 +460,14 @@ def create_player_app(
                     text='{"error":"' + str(exc).replace('"', "'") + '"}',
                     content_type="application/json",
                 ) from exc
+            parts = sess_tok.split(".")
+            if len(parts) == 4 and await db.is_owner_session_revoked(parts[2]):
+                revoked_owner_jtis.add(parts[2])
+                raise web.HTTPUnauthorized(
+                    text='{"error":"Owner session has been logged out."}',
+                    content_type="application/json",
+                )
+            return owner_id
         tg_user = await _auth_user(request, require_owner=True)
         return tg_user.user_id
 
@@ -510,7 +518,7 @@ def create_player_app(
                     preferred_artists=[t.artist for t in favs[:6]],
                     count=8,
                 )
-                recs = [t.to_dict() for t in rec_tracks]
+                recs = [enrich_track_dict(t) for t in rec_tracks]
             except Exception as exc:
                 logger.debug("Home recommendations skipped: %s", exc)
         artists = []
@@ -529,17 +537,23 @@ def create_player_app(
         await db.record_search(user.user_id, q)
         await db.log_event("search", user.user_id, q)
         try:
-            results = await music.search_tracks(q, limit=10)
+            bundle = await music.search_tracks_detailed(q, limit=10)
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
         except Exception as exc:
             await db.log_event("error", user.user_id, f"search:{type(exc).__name__}")
             return web.json_response({"error": "Search failed. Please try again."}, status=502)
-        for t in results:
+        results = list(bundle.get("results") or [])
+        previews = list(bundle.get("previews") or [])
+        external = list(bundle.get("external") or [])
+        for t in results + previews + external:
             await db.upsert_track(t)
         return web.json_response(
             {
                 "results": [enrich_track_dict(t) for t in results],
+                "previews": [enrich_track_dict(t) for t in previews],
+                "external": [enrich_track_dict(t) for t in external],
+                "full_count": len(results),
                 "recent_searches": await db.get_recent_searches(user.user_id),
             }
         )
@@ -561,6 +575,8 @@ def create_player_app(
             is_owner=user.user_id in owner_ids,
         )
         meta = enrich_track_dict(track)
+        ev_type = "play_preview" if meta["playback_type"] == "preview" else "play_full"
+        await db.log_event(ev_type, user.user_id, f"{meta['provider']}:{track.track_id}")
         music.record_diag(
             {
                 "stage": "api_play",
@@ -749,8 +765,9 @@ def create_player_app(
         try:
             filepath = await music.ensure_downloaded(track, quality)
         except Exception as exc:
-            err_msg = str(exc) or "Track stream unavailable."
+            err_msg = str(exc) or "Full song unavailable."
             await db.log_event("error", user_id, f"stream:{track_id}:{type(exc).__name__}")
+            await db.log_event("track_unavailable", user_id, f"{meta['provider']}:{track_id}")
             music.record_diag(
                 {
                     "stage": "stream_error",
@@ -836,8 +853,9 @@ def create_player_app(
         owner_id = await _auth_owner(request)
         sess_tok = request.headers.get("X-Owner-Session", "").strip()
         parts = sess_tok.split(".")
-        if len(parts) == 4:
+        if len(parts) == 4 and parts[1].isdigit():
             revoked_owner_jtis.add(parts[2])
+            await db.revoke_owner_session(parts[2], int(parts[1]))
         await db.log_event("owner_logout", owner_id, "manual_logout")
         return web.json_response({"ok": True})
 
@@ -845,6 +863,13 @@ def create_player_app(
         await _auth_owner(request)
         metrics = await db.get_owner_metrics()
         metrics["cache"] = music.cache_stats()
+        metrics["provider_stats"] = music.provider_stats
+        stream_timings = [
+            int(e["elapsed_ms"])
+            for e in music.diag_logs
+            if e.get("stage") in ("stream_ready", "api_play") and isinstance(e.get("elapsed_ms"), int)
+        ]
+        metrics["avg_startup_ms"] = round(sum(stream_timings) / len(stream_timings), 1) if stream_timings else None
         metrics["rate_limit_blocked"] = limiter.total_blocked
         metrics["uptime_sec"] = int(time.monotonic() - start_monotonic)
         db_info = metrics.get("database") or {}

@@ -173,9 +173,10 @@ class TestRecommendationAndCache(unittest.TestCase):
             # Diagnostic helper strictly picks exact original over slowed+reverb
             self.assertEqual(svc._pick_soundcloud_candidates(trk, max_results=2), ["https://soundcloud.com/a/orig"])
 
+    @patch("music_service._search_audius_sync", return_value=[])
     @patch("music_service._search_itunes_sync", return_value=[])
     @patch("music_service.yt_dlp.YoutubeDL")
-    def test_clean_song_queries_and_merged_search(self, mock_ydl_cls, _mock_it) -> None:
+    def test_clean_song_queries_and_merged_search(self, mock_ydl_cls, _mock_it, _mock_au) -> None:
         from music_service import extract_clean_song_queries
 
         qs = extract_clean_song_queries(
@@ -463,6 +464,66 @@ class TestProductionAppAndConcurrency(unittest.IsolatedAsyncioTestCase):
                     svc._pick_soundcloud_candidates(yt_track, max_results=3),
                     ["https://soundcloud.com/x/karta-hoon-gurman"],
                 )
+
+    def test_underscored_credit_heavy_canonical_match_and_no_preview_recs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = MusicService(Path(tmp), max_duration_sec=600)
+            canon = [
+                (
+                    TrackRecord(
+                        track_id="it_1602184669",
+                        title="Srivalli",
+                        artist="Javed Ali",
+                        album="Pushpa the Rise Part - 01",
+                        duration=30,
+                        webpage_url="https://audio-ssl.itunes.apple.com/example.m4a",
+                        thumbnail="",
+                    ),
+                    224,
+                )
+            ]
+            sc_credit = TrackRecord(
+                track_id="sc_1178453878",
+                title="Pushpa__Srivalli_-_Lyrical__Hindi____Allu_Arjun%2C_Rashmika_Mandanna___Javed_Ali___DSP___Sukumar(128",
+                artist="M.Usman",
+                album="",
+                duration=224,
+                webpage_url="https://soundcloud.com/musman/srivalli",
+                thumbnail="",
+            )
+            ok, _sc, reason = svc._verify_full_candidate(sc_credit, "Srivalli Pushpa", canon)
+            self.assertTrue(ok, reason)
+
+            # Recommendations must strictly exclude iTunes 30s previews
+            recs = svc.rank_and_filter_candidates(
+                [canon[0][0], sc_credit],
+                seed_track=make_track("seed_x", "Saami Saami", "Sunidhi Chauhan", 220),
+                exclude_ids=set(),
+                exclude_titles=set(),
+                preferred_artists=[],
+                count=5,
+            )
+            self.assertEqual([r.track_id for r in recs], ["sc_1178453878"])
+
+    async def test_revoked_owner_session_persists_across_app_restarts(self) -> None:
+        hdr_owner = {"X-Telegram-Init-Data": build_signed_init_data(9999, username="owner")}
+        auth_res = await self.client.post("/api/owner/auth", headers=hdr_owner)
+        self.assertEqual(auth_res.status, 200)
+        tok = (await auth_res.json())["owner_session"]
+        self.assertEqual((await self.client.post("/api/owner/logout", headers={"X-Owner-Session": tok})).status, 200)
+
+        # Simulate full server restart by instantiating a brand-new app against the same DB
+        app_restarted = create_player_app(
+            db=self.db,
+            music=self.music,
+            controller=self.controller,
+            bot_token=TEST_BOT_TOKEN,
+            owner_ids={9999},
+            rate_limiter=SlidingWindowRateLimiter(default_rpm=500),
+        )
+        async with TestClient(TestServer(app_restarted)) as cli2:
+            res = await cli2.get("/api/owner/dashboard", headers={"X-Owner-Session": tok})
+            self.assertEqual(res.status, 401)
 
     def test_postgres_sql_translator_and_schema_guard(self) -> None:
         from storage import _to_pg_sql

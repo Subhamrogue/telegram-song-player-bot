@@ -421,8 +421,9 @@
           <button class="btn-pill primary" type="submit" style="padding:6px 13px">Search</button>
         </form>
         <div class="chips" id="search-filter-chips">
-          <button type="button" class="chip glass active" data-sf="all">All Results</button>
-          <button type="button" class="chip glass" data-sf="instant">Instant Stream</button>
+          <button type="button" class="chip glass active" data-sf="full">Full Songs</button>
+          <button type="button" class="chip glass" data-sf="previews">30s Previews</button>
+          <button type="button" class="chip glass" data-sf="external">External</button>
         </div>
         <div class="sec-head" style="margin-top:8px"><h2>Quick &amp; Recent Searches</h2></div>
         <div id="recent-searches" class="chips"></div>
@@ -638,7 +639,7 @@
         <div class="card glass">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
             <strong>Player Build &amp; Diagnostics</strong>
-            <span id="build-tag" class="mono" style="font-size:11px;color:var(--tertiary)">v3.2-staging</span>
+            <span id="build-tag" class="mono" style="font-size:11px;color:var(--tertiary)">v4.0-staging</span>
           </div>
           <pre id="diag-log-view" class="mono" style="margin:0;font-size:11px;color:var(--muted);white-space:pre-wrap;max-height:140px;overflow-y:auto">Ready.</pre>
         </div>
@@ -742,7 +743,7 @@
         "<circle cx='200' cy='200' r='22' fill='#d2bbff'/></svg>"
       );
 
-      const APP_BUILD = "v3.2-staging";
+      const APP_BUILD = "v4.0-staging";
       const SILENT_WAV = "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
       const QUALITY_NAMES = { high: "Best Stream (M4A/MP3)", medium: "Standard (<=128 kbps)", low: "Data Saver (<=64 kbps)" };
       const audio = document.getElementById("audio");
@@ -763,7 +764,9 @@
         playlists: [],
         recentSearches: [],
         lastSearchResults: [],
-        searchFilter: "all",
+        lastPreviews: [],
+        lastExternal: [],
+        searchFilter: "full",
         activePlaylistId: null,
         pendingShareTrack: null,
         playSeq: 0,
@@ -1007,16 +1010,47 @@
       function renderSearchResults() {
         const out = document.getElementById("search-results");
         out.innerHTML = "";
-        const items = state.lastSearchResults.filter(t => state.searchFilter === "all" || t.playback_type !== "external");
-        if (!items.length && state.lastSearchResults.length) {
-          out.innerHTML = `<div class="card glass" style="text-align:center;color:var(--muted)">No Instant Stream matches. Switch to All Results.</div>`;
+        let items = state.lastSearchResults;
+        if (state.searchFilter === "previews") items = state.lastPreviews;
+        else if (state.searchFilter === "external") items = state.lastExternal;
+
+        if (!items.length) {
+          if (state.searchFilter === "full") {
+            const box = document.createElement("div");
+            box.className = "card glass";
+            box.style.cssText = "text-align:center;color:var(--muted);display:flex;flex-direction:column;gap:10px;align-items:center";
+            box.innerHTML = `<strong style="color:var(--text)">Full song unavailable.</strong><span style="font-size:12px">No authorized full-length stream matched this exact recording.</span>`;
+            if (state.lastPreviews.length) {
+              const pbtn = document.createElement("button");
+              pbtn.type = "button"; pbtn.className = "btn-pill soft"; pbtn.textContent = "Browse 30s Official Previews (" + state.lastPreviews.length + ")";
+              pbtn.onclick = () => {
+                document.querySelectorAll("#search-filter-chips button").forEach(x => x.classList.toggle("active", x.dataset.sf === "previews"));
+                state.searchFilter = "previews";
+                renderSearchResults();
+              };
+              box.appendChild(pbtn);
+            }
+            out.appendChild(box);
+          } else {
+            out.innerHTML = `<div class="card glass" style="text-align:center;color:var(--muted)">No items in this category.</div>`;
+          }
           return;
         }
         items.forEach(t => {
           const box = document.createDocumentFragment();
           box.appendChild(iconBtn("send", "Send to chat", () => openSendSheet(t)));
-          box.appendChild(iconBtn("playlist_add", "Add to queue", () => addToQueue(t)));
-          out.appendChild(makeTrackRow(t, box, () => playTrack(t)));
+          if (t.playback_type === "full") {
+            box.appendChild(iconBtn("playlist_add", "Add to queue", () => addToQueue(t)));
+          }
+          out.appendChild(makeTrackRow(t, box, () => {
+            if (t.playback_type === "external") {
+              const ext = t.external_url || t.webpage_url;
+              if (ext && tg && typeof tg.openLink === "function") tg.openLink(ext);
+              else if (ext) window.open(ext, "_blank", "noopener");
+              return;
+            }
+            playTrack(t);
+          }));
         });
       }
 
@@ -1254,12 +1288,12 @@
           const data = await api("/api/me/search?q=" + encodeURIComponent(query));
           state.recentSearches = data.recent_searches || state.recentSearches;
           state.lastSearchResults = data.results || [];
+          state.lastPreviews = data.previews || [];
+          state.lastExternal = data.external || [];
+          state.searchFilter = "full";
+          document.querySelectorAll("#search-filter-chips button").forEach(x => x.classList.toggle("active", x.dataset.sf === "full"));
           renderAll();
-          if (!state.lastSearchResults.length) {
-            out.innerHTML = `<div class="card glass" style="text-align:center;color:var(--muted)">No tracks found.</div>`;
-          } else {
-            renderSearchResults();
-          }
+          renderSearchResults();
         } catch (err) { showToast(err.message); }
         finally { sk.hidden = true; }
       }

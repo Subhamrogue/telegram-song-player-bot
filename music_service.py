@@ -26,8 +26,9 @@ from storage import TrackRecord
 
 logger = logging.getLogger(__name__)
 
-CACHE_VERSION = "v4"
+CACHE_VERSION = "v5"
 ITUNES_AUDIO_HOSTS = ("audio-ssl.itunes.apple.com", "audio.itunes.apple.com")
+AUDIUS_HOSTS = ("https://api.audius.co", "https://discoveryprovider.audius.co")
 
 NOISE_KEYWORDS = (
     "interview",
@@ -67,6 +68,8 @@ LABEL_CHANNELS = (
 MODIFIER_WORDS = (
     "slowed",
     "reverb",
+    "reverbed",
+    "slowreverb",
     "8d",
     "16d",
     "3d audio",
@@ -75,7 +78,13 @@ MODIFIER_WORDS = (
     "lo-fi",
     "nightcore",
     "remix",
+    "olivermix",
+    "club mix",
     "cover",
+    "fingerstyle",
+    "unplugged",
+    "acoustic",
+    "revisited",
     "mashup",
     "sped up",
     "instrumental",
@@ -88,12 +97,16 @@ MODIFIER_WORDS = (
     "jukebox",
     "status",
     "bhojpuri",
+    "rework",
+    "re'work",
 )
 
 NOISE_WORDS_RE = re.compile(
-    r"\b(official|video|audio|lyrics?|full\s*song|hd|4k|8k|mv|new\s*hindi\s*song|hindi\s*song|punjabi\s*song|"
-    r"telugu\s*song|bengali\s*song|latest|song|original|hitsong|hindisong|viralsong|growth|10\s*minutes?|"
-    r"looped?|loop|best\s*part|from|movie|20\d\d)\b",
+    r"\b(official|video|audio|lyrics?|lyrical|full\s*song|hd|4k|8k|mv|new\s*hindi\s*song|hindi\s*song|punjabi\s*song|"
+    r"telugu\s*song|bengali\s*song|tamil\s*song|malayalam\s*song|latest|song|original|motion|picture|soundtrack|"
+    r"single|ep|deluxe|edition|version|sad|happy|hindi|punjabi|telugu|bengali|tamil|malayalam|hitsong|hindisong|"
+    r"viralsong|growth|10\s*minutes?|looped?|loop|best\s*part|from|movie|in\s*cinemas|19th\s*july|"
+    r"128k|160k|192k|256k|320k|128|160|192|256|320|kbps|mp3|m4a|flac|wav|20\d\d)\b",
     flags=re.I,
 )
 EXTRA_SEARCH_NOISE = NOISE_KEYWORDS + ("loop", "looped", "10 minutes", "best part", "qawwali", "jukebox", "mashup")
@@ -111,7 +124,8 @@ def _is_url(value: str) -> bool:
 
 
 def _clean_tokens(text: str) -> list[str]:
-    cleaned = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", text or "")
+    decoded = urllib.parse.unquote(text or "").replace("_", " ")
+    cleaned = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", decoded)
     cleaned = NOISE_WORDS_RE.sub(" ", cleaned)
     cleaned = re.sub(r"[^a-zA-Z0-9\s]+", " ", cleaned).lower()
     return [w for w in cleaned.split() if len(w) >= 2]
@@ -148,15 +162,19 @@ def _make_provider_track_id(provider: str, provider_id: str, url: str, title: st
             return f"yt_{vid}"
     elif provider == "itunes" and clean_pid:
         return f"it_{clean_pid}"
+    elif provider == "audius" and clean_pid:
+        return f"au_{clean_pid}"
     elif provider == "soundcloud" and clean_pid:
         return f"sc_{clean_pid}"
     raw = f"{provider}:{url or title}".encode("utf-8", errors="ignore")
-    prefix = {"youtube": "yt", "itunes": "it", "soundcloud": "sc"}.get(provider, "tr")
+    prefix = {"youtube": "yt", "itunes": "it", "audius": "au", "soundcloud": "sc"}.get(provider, "tr")
     return f"{prefix}_{hashlib.sha1(raw).hexdigest()[:12]}"
 
 
 def _infer_provider(url: str, track_id: str = "") -> str:
     low_u = (url or "").lower()
+    if track_id.startswith("au_") or "audius.co" in low_u or "audius" in low_u and "/v1/tracks/" in low_u:
+        return "audius"
     if track_id.startswith("it_") or any(h in low_u for h in ITUNES_AUDIO_HOSTS) or "apple.com" in low_u:
         return "itunes"
     if track_id.startswith("sc_") or "soundcloud.com" in low_u:
@@ -183,12 +201,16 @@ def enrich_track_dict(track: TrackRecord) -> dict[str, Any]:
     yt_ready = _has_yt_cookies()
     if provider == "itunes":
         playback_type = "preview"
-        source_badge = "30s Official Preview"
+        source_badge = "30s Preview (Sample)"
         external_url = f"https://music.apple.com/song/{provider_id}" if provider_id.isdigit() else track.webpage_url
     elif provider == "soundcloud":
         playback_type = "full"
-        source_badge = "Full • Verified"
+        source_badge = "Full • SoundCloud"
         external_url = track.webpage_url
+    elif provider == "audius":
+        playback_type = "full"
+        source_badge = "Full • Audius"
+        external_url = f"https://audius.co/tracks/{provider_id}" if provider_id else track.webpage_url
     elif provider == "youtube":
         playback_type = "full" if yt_ready else "external"
         source_badge = "Full • YouTube" if yt_ready else "YouTube • Ext"
@@ -392,6 +414,50 @@ def _search_itunes_sync(query: str, limit: int = 6) -> list[tuple[TrackRecord, i
     return out[:limit]
 
 
+def _search_audius_sync(query: str, limit: int = 6) -> list[TrackRecord]:
+    """Query Audius Open Music API for DRM-free full-length tracks (app_name=MusicByRelax)."""
+    out: list[TrackRecord] = []
+    seen_ids: set[str] = set()
+    hdrs = {"User-Agent": "Mozilla/5.0 (compatible; MusicByRelax/4.0)"}
+    for host in AUDIUS_HOSTS:
+        try:
+            url = f"{host}/v1/tracks/search?query={urllib.parse.quote(query)}&app_name=MusicByRelax"
+            req = urllib.request.Request(url, headers=hdrs)
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace")).get("data") or []
+        except Exception:
+            continue
+        for item in data:
+            if not item or not item.get("is_streamable", True):
+                continue
+            tid = str(item.get("id") or "").strip()
+            title = str(item.get("title") or "").strip()
+            dur = int(item.get("duration") or 0)
+            if not tid or not title or dur < 45:
+                continue
+            user = item.get("user") or {}
+            artist = str(user.get("name") or "Unknown Artist").strip()
+            art_obj = item.get("artwork") or {}
+            thumb = str(art_obj.get("480x480") or art_obj.get("150x150") or "").strip()
+            stream_api = f"https://api.audius.co/v1/tracks/{tid}/stream?app_name=MusicByRelax"
+            trk = TrackRecord(
+                track_id=f"au_{tid}",
+                title=title,
+                artist=artist,
+                album="",
+                duration=dur,
+                webpage_url=stream_api,
+                thumbnail=thumb,
+                genre=str(item.get("genre") or "").strip(),
+            )
+            if trk.track_id not in seen_ids:
+                seen_ids.add(trk.track_id)
+                out.append(trk)
+        if out:
+            break
+    return out[:limit]
+
+
 class MusicService:
     """Handles verified search, provider-isolated audio caching, and dynamic recommendations."""
 
@@ -411,6 +477,12 @@ class MusicService:
         self._download_locks: dict[str, asyncio.Lock] = {}
         self._failed_downloads: dict[str, float] = {}
         self.diag_logs: deque[dict[str, Any]] = deque(maxlen=60)
+        self.provider_stats: dict[str, dict[str, int]] = {
+            "soundcloud": {"calls": 0, "errors": 0},
+            "audius": {"calls": 0, "errors": 0},
+            "youtube": {"calls": 0, "errors": 0},
+            "itunes": {"calls": 0, "errors": 0},
+        }
         self.api_calls: int = 0
         self.cache_hits: int = 0
         self.enable_youtube: bool = True
@@ -432,60 +504,67 @@ class MusicService:
                 removed += 1
         return removed
 
-    async def search_tracks(self, query: str, limit: int = 8) -> list[TrackRecord]:
+    async def search_tracks_detailed(self, query: str, limit: int = 10) -> dict[str, Any]:
         cleaned = query.strip()
         if not cleaned:
             raise ValueError("Search query cannot be empty.")
         if _is_url(cleaned):
             cleaned = validate_public_url(cleaned)
 
-        key = (cleaned.lower(), limit)
+        key = (f"det:{cleaned.lower()}", limit)
         cached = self._search_cache.get(key)
         now = time.monotonic()
-        if cached and now - cached[0] < self.search_ttl_sec:
+        if cached and now - cached[0] < self.search_ttl_sec and isinstance(cached[1], dict):
             self.cache_hits += 1
-            return list(cached[1])
+            return dict(cached[1])
 
         t0 = time.monotonic()
-        results = await asyncio.wait_for(
-            asyncio.to_thread(self._sync_search, cleaned, limit),
+        bundle = await asyncio.wait_for(
+            asyncio.to_thread(self._sync_search_detailed, cleaned, limit),
             timeout=25.0,
         )
         if len(self._search_cache) > 256:
             self._search_cache.clear()
-        self._search_cache[key] = (now, results)
+        self._search_cache[key] = (now, bundle)  # type: ignore[assignment]
         self.record_diag(
             {
                 "stage": "search",
                 "query": cleaned[:80],
-                "count": len(results),
-                "top_id": results[0].track_id if results else None,
+                "full_count": len(bundle.get("results", [])),
+                "preview_count": len(bundle.get("previews", [])),
+                "top_id": bundle["results"][0].track_id if bundle.get("results") else None,
                 "elapsed_ms": int((time.monotonic() - t0) * 1000),
             }
         )
-        return list(results)
+        return dict(bundle)
 
-    def _verify_sc_candidate(
+    async def search_tracks(self, query: str, limit: int = 8) -> list[TrackRecord]:
+        bundle = await self.search_tracks_detailed(query, limit=limit)
+        full_only = list(bundle.get("results") or [])
+        ext_only = list(bundle.get("external") or [])
+        return (full_only + ext_only)[:limit]
+
+    def _verify_full_candidate(
         self,
-        sc_track: TrackRecord,
+        cand: TrackRecord,
         query: str,
         canonical_refs: list[tuple[TrackRecord, int]],
     ) -> tuple[bool, float, str]:
-        """Strictly verify whether a SoundCloud upload matches the query & canonical recording."""
-        q_low = query.lower()
+        """Strictly verify whether a full-length upload matches the query & canonical recording."""
+        q_low = urllib.parse.unquote(query or "").replace("_", " ").lower()
         q_tokens = _clean_tokens(query)
-        sc_title_low = sc_track.title.lower()
-        sc_title_tokens = _clean_tokens(sc_track.title)
-        sc_artist_tokens = _clean_tokens(sc_track.artist)
-        sc_hay = set(sc_title_tokens) | set(sc_artist_tokens)
+        cand_title_low = urllib.parse.unquote(cand.title or "").replace("_", " ").lower()
+        cand_title_tokens = _clean_tokens(cand.title)
+        cand_artist_tokens = _clean_tokens(cand.artist)
+        cand_hay = set(cand_title_tokens) | set(cand_artist_tokens)
 
-        if not sc_title_tokens or (sc_track.duration and sc_track.duration < 45):
+        if not cand_title_tokens or (cand.duration and cand.duration < 45):
             return False, -99.0, "preview_or_empty"
-        if sc_track.duration and sc_track.duration > self.max_duration_sec:
+        if cand.duration and cand.duration > self.max_duration_sec:
             return False, -99.0, "exceeds_max_duration"
 
-        # Reject unsolicited remakes, covers, karaoke, slowed, loops, qawwalis, etc.
-        if any(w in sc_title_low and w not in q_low for w in MODIFIER_WORDS):
+        # Reject unsolicited remakes, covers, karaoke, slowed, 16D, loops, qawwalis, etc.
+        if any(w in cand_title_low and w not in q_low for w in MODIFIER_WORDS):
             return False, -99.0, "unsolicited_modifier"
 
         # Check match against canonical iTunes recording if available
@@ -495,52 +574,77 @@ class MusicService:
             ref_title_set = set(_clean_tokens(ref_trk.title))
             if not ref_title_set:
                 continue
-            ov = sum(1 for w in ref_title_set if w in set(sc_title_tokens)) / len(ref_title_set)
+            ov = sum(1 for w in ref_title_set if w in set(cand_title_tokens)) / len(ref_title_set)
             if ov > best_canon_overlap:
                 best_canon_overlap = ov
                 best_canon = (ref_trk, ref_dur)
 
         if best_canon and best_canon_overlap >= 0.75:
             ref_trk, ref_dur = best_canon
-            ref_title_set = set(_clean_tokens(ref_trk.title))
+            ref_title_tokens = _clean_tokens(ref_trk.title)
+            ref_title_set = set(ref_title_tokens)
             ref_artist_set = set(_clean_tokens(ref_trk.artist))
-            allowed = ref_title_set | ref_artist_set
+            ref_album_set = set(_clean_tokens(ref_trk.album))
+            allowed = ref_title_set | ref_artist_set | ref_album_set
 
-            # Guard 1: Title precision — reject "Sajna - Lofi ... Bojhena Shey Bojhena" or "Mat Pooch ... Karta Hoon"
-            prec = sum(1 for w in sc_title_tokens if w in allowed) / max(1, len(sc_title_tokens))
-            if prec < 0.65:
-                return False, -99.0, f"title_precision_low:{prec:.2f}"
+            # Duration check eliminates wrong songs/loops/remakes (e.g. 499s Mat Pooch vs 249s Karta Hoon)
+            if ref_dur > 0 and cand.duration > 0:
+                max_diff = max(24, int(ref_dur * 0.16))
+                if abs(cand.duration - ref_dur) > max_diff:
+                    return False, -99.0, f"duration_mismatch:{cand.duration}vs{ref_dur}"
 
-            # Guard 2: Canonical recording duration check (eliminates 762s loops, 159s remakes, 499s wrong songs)
-            if ref_dur > 0 and sc_track.duration > 0:
-                max_diff = max(22, int(ref_dur * 0.16))
-                if abs(sc_track.duration - ref_dur) > max_diff:
-                    return False, -99.0, f"duration_mismatch:{sc_track.duration}vs{ref_dur}"
+            artist_hit = sum(1 for w in ref_artist_set if w in cand_hay)
+            album_hit = sum(1 for w in ref_album_set if w in cand_hay)
+            prec = sum(1 for w in cand_title_tokens if w in allowed) / max(1, len(cand_title_tokens))
 
-            artist_hit = sum(1 for w in ref_artist_set if w in sc_hay)
-            # If short <=2-word common title and neither artist token matches anywhere, reject wrong artist collision
             if len(ref_title_set) <= 2 and ref_artist_set and artist_hit == 0 and prec < 0.85:
                 return False, -99.0, "artist_mismatch_short_title"
 
-            score = 10.0 + prec * 3.0 + min(2.0, artist_hit * 1.0)
+            # Path A: Clean title precision (>= 0.65)
+            # Path B: Credit-heavy film/album uploads ("Pushpa Srivalli Allu Arjun Javed Ali DSP 128k")
+            # Require 100% title coverage + (artist OR album match) + at most 2 unexpected leading words before title.
+            first_title_idx = next((i for i, w in enumerate(cand_title_tokens) if w in ref_title_set), len(cand_title_tokens))
+            unexpected_leading = sum(1 for w in cand_title_tokens[:first_title_idx] if w not in allowed)
+            credit_heavy_ok = (
+                best_canon_overlap >= 0.99
+                and (artist_hit >= 1 or album_hit >= 1)
+                and unexpected_leading <= 2
+            )
+
+            if prec < 0.65 and not credit_heavy_ok:
+                return False, -99.0, f"title_precision_low:{prec:.2f}"
+
+            prov_bonus = 0.5 if cand.track_id.startswith("sc_") else 0.0
+            score = 10.0 + prov_bonus + prec * 3.0 + min(2.0, artist_hit * 1.0) + min(1.0, album_hit * 0.5)
             return True, score, "verified_canonical_match"
 
-        # Fallback: no matching canonical iTunes entry (e.g. SoundCloud indie upload) — match query strictly
+        # Fallback when iTunes has no canonical entry (indie/SoundCloud-only tracks)
         if not q_tokens:
             return False, -99.0, "empty_tokens"
-        recall = sum(1 for w in q_tokens if w in sc_hay) / len(q_tokens)
-        prec = sum(1 for w in sc_title_tokens if w in set(q_tokens)) / max(1, len(sc_title_tokens))
+        recall = sum(1 for w in q_tokens if w in cand_hay) / len(q_tokens)
+        prec = sum(1 for w in cand_title_tokens if w in set(q_tokens)) / max(1, len(cand_title_tokens))
         min_prec = 0.78 if len(q_tokens) <= 2 else 0.65
         if recall < 0.75 or prec < min_prec:
             return False, -99.0, f"query_mismatch:r={recall:.2f},p={prec:.2f}"
-        # Also verify duration against any reference passed when title overlaps
         for ref_trk, ref_dur in canonical_refs:
-            if ref_dur > 0 and sc_track.duration > 0 and sum(1 for w in q_tokens if w in sc_hay) >= 1:
-                if abs(sc_track.duration - ref_dur) > max(22, int(ref_dur * 0.16)):
-                    return False, -99.0, f"fallback_duration_mismatch:{sc_track.duration}vs{ref_dur}"
+            if ref_dur > 0 and cand.duration > 0 and sum(1 for w in q_tokens if w in cand_hay) >= 1:
+                if abs(cand.duration - ref_dur) > max(24, int(ref_dur * 0.16)):
+                    return False, -99.0, f"fallback_duration_mismatch:{cand.duration}vs{ref_dur}"
         return True, 5.5 + recall * 2.0 + prec * 2.0, "verified_query_match"
 
+    def _verify_sc_candidate(
+        self,
+        sc_track: TrackRecord,
+        query: str,
+        canonical_refs: list[tuple[TrackRecord, int]],
+    ) -> tuple[bool, float, str]:
+        return self._verify_full_candidate(sc_track, query, canonical_refs)
+
     def _sync_search(self, query: str, limit: int) -> list[TrackRecord]:
+        bundle = self._sync_search_detailed(query, limit)
+        return (list(bundle.get("results") or []) + list(bundle.get("external") or []))[:limit]
+
+    def _sync_search_detailed(self, query: str, limit: int) -> dict[str, Any]:
         self.api_calls += 1
         ydl_opts = {
             **_base_ydl_opts(fast=True),
@@ -554,7 +658,7 @@ class MusicService:
             except Exception:
                 data = None
             if not data:
-                return []
+                return {"results": [], "previews": [], "external": [], "full_count": 0}
             entries = data.get("entries") if "entries" in data else [data]
             out: list[TrackRecord] = []
             seen: set[str] = set()
@@ -565,36 +669,52 @@ class MusicService:
                 if t.webpage_url and t.track_id not in seen:
                     seen.add(t.track_id)
                     out.append(t)
-            return out[:limit]
+            return {"results": out[:limit], "previews": [], "external": [], "full_count": len(out[:limit])}
 
         q_low = query.lower()
         q_tokens = _clean_tokens(query)
         itunes_hits: list[tuple[TrackRecord, int]] = []
         sc_raw: list[TrackRecord] = []
+        au_raw: list[TrackRecord] = []
         yt_raw: list[TrackRecord] = []
 
         def _fetch_itunes() -> list[tuple[TrackRecord, int]]:
-            return _search_itunes_sync(query, limit=6)
+            self.provider_stats["itunes"]["calls"] += 1
+            try:
+                return _search_itunes_sync(query, limit=6)
+            except Exception:
+                self.provider_stats["itunes"]["errors"] += 1
+                return []
 
-        def _fetch_sc() -> list[TrackRecord]:
+        def _fetch_sc(q_term: str, count: int = 10) -> list[TrackRecord]:
             if not self.enable_soundcloud:
                 return []
+            self.provider_stats["soundcloud"]["calls"] += 1
             res: list[TrackRecord] = []
             try:
                 with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                    data = ydl.extract_info(f"scsearch8:{query}", download=False)
+                    data = ydl.extract_info(f"scsearch{count}:{q_term}", download=False)
                 for entry in (data or {}).get("entries") or []:
                     if entry:
                         t = _to_track(entry, provider_hint="soundcloud")
                         if t.webpage_url:
                             res.append(t)
             except Exception:
-                pass
+                self.provider_stats["soundcloud"]["errors"] += 1
             return res
+
+        def _fetch_audius() -> list[TrackRecord]:
+            self.provider_stats["audius"]["calls"] += 1
+            try:
+                return _search_audius_sync(query, limit=6)
+            except Exception:
+                self.provider_stats["audius"]["errors"] += 1
+                return []
 
         def _fetch_yt() -> list[TrackRecord]:
             if not self.enable_youtube:
                 return []
+            self.provider_stats["youtube"]["calls"] += 1
             res: list[TrackRecord] = []
             try:
                 with yt_dlp.YoutubeDL(ydl_opts) as ydl:
@@ -605,18 +725,19 @@ class MusicService:
                         if t.webpage_url:
                             res.append(t)
             except Exception:
-                pass
+                self.provider_stats["youtube"]["errors"] += 1
             return res
 
-        with ThreadPoolExecutor(max_workers=3) as pool:
+        with ThreadPoolExecutor(max_workers=4) as pool:
             f_it = pool.submit(_fetch_itunes)
-            f_sc = pool.submit(_fetch_sc)
+            f_sc = pool.submit(_fetch_sc, query, 10)
+            f_au = pool.submit(_fetch_audius)
             f_yt = pool.submit(_fetch_yt)
             itunes_hits = f_it.result()
             sc_raw = f_sc.result()
+            au_raw = f_au.result()
             yt_raw = f_yt.result()
 
-        # Filter iTunes canonical references that genuinely match the query
         q_set = set(q_tokens)
         matching_canon: list[tuple[TrackRecord, int]] = []
         for trk, cdur in itunes_hits:
@@ -624,30 +745,38 @@ class MusicService:
             if not q_set or sum(1 for w in q_set if w in hay) >= max(1, int(len(q_set) * 0.5 + 0.5)):
                 matching_canon.append((trk, cdur))
 
-        ranked: list[tuple[float, TrackRecord]] = []
+        canon_refs = matching_canon or itunes_hits
+
+        # Secondary SoundCloud search using canonical title if primary query had movie/noise words
+        verified_full: list[tuple[float, TrackRecord]] = []
         seen_ids: set[str] = set()
 
-        # 1. Verified SoundCloud Full Tracks
-        for sc in sc_raw:
-            ok, sc_score, _reason = self._verify_sc_candidate(sc, query, matching_canon or itunes_hits)
-            if ok and sc.track_id not in seen_ids:
-                seen_ids.add(sc.track_id)
-                ranked.append((sc_score, sc))
+        def _score_full_list(cands: list[TrackRecord]) -> None:
+            for cand in cands:
+                if cand.track_id in seen_ids:
+                    continue
+                ok, sc_score, _reason = self._verify_full_candidate(cand, query, canon_refs)
+                if ok:
+                    seen_ids.add(cand.track_id)
+                    verified_full.append((sc_score, cand))
 
-        # 2. Official Verified iTunes 30s Previews (always exact song, artist, artwork & audio)
-        for trk, _cdur in matching_canon or itunes_hits[:2]:
-            hay = set(_clean_tokens(f"{trk.title} {trk.artist}"))
-            recall = sum(1 for w in q_tokens if w in hay) / max(1, len(q_tokens))
-            prec = sum(1 for w in _clean_tokens(trk.title) if w in q_set) / max(1, len(_clean_tokens(trk.title)))
-            tl = f"{trk.title} {trk.album}".lower()
-            mod_pen = sum(3.0 for w in MODIFIER_WORDS if w in tl and w not in q_low)
-            if trk.track_id not in seen_ids:
-                seen_ids.add(trk.track_id)
-                # Rank above unplayable external YT when cookies aren't present, just behind verified full SC tracks
-                ranked.append((8.5 + recall * 2.0 + prec - mod_pen, trk))
+        _score_full_list(sc_raw)
+        _score_full_list(au_raw)
 
-        # 3. YouTube tracks (top-ranked if cookies configured, otherwise lower as External/YouTube)
+        if self.enable_soundcloud and len(verified_full) < 2 and matching_canon:
+            top_c = matching_canon[0][0]
+            clean_title = " ".join(_clean_tokens(top_c.title)[:4]).strip()
+            clean_art = " ".join(_clean_tokens(top_c.artist)[:2]).strip()
+            alt_queries: list[str] = []
+            for aq in (clean_title, f"{clean_title} {clean_art}".strip()):
+                if aq and aq.lower() != query.lower() and aq not in alt_queries:
+                    alt_queries.append(aq)
+            for aq in alt_queries[:2]:
+                _score_full_list(_fetch_sc(aq, 8))
+
+        # YouTube tracks: full ONLY if cookies configured, otherwise separate external list
         yt_ready = _has_yt_cookies()
+        yt_external: list[tuple[float, TrackRecord]] = []
         for yt in yt_raw:
             if yt.track_id in seen_ids:
                 continue
@@ -655,18 +784,39 @@ class MusicService:
             hay = set(_clean_tokens(f"{yt.title} {yt.artist}"))
             recall = sum(1 for w in q_tokens if w in hay) / max(1, len(q_tokens))
             prec = sum(1 for w in _clean_tokens(yt.title) if w in q_set) / max(1, len(_clean_tokens(yt.title)))
-            base = 11.0 if yt_ready else 2.0
-            score = base + recall * 3.0 + prec
+            score = (11.0 if yt_ready else 2.0) + recall * 3.0 + prec
             tl = yt.title.lower()
             for nw in EXTRA_SEARCH_NOISE + MODIFIER_WORDS:
                 if nw in tl and nw not in q_low:
                     score -= 3.0
             if yt.duration and (yt.duration < 45 or yt.duration > self.max_duration_sec):
                 score -= 2.5
-            ranked.append((score, yt))
+            if yt_ready:
+                verified_full.append((score, yt))
+            else:
+                yt_external.append((score, yt))
 
-        ranked.sort(key=lambda pair: pair[0], reverse=True)
-        return [t for _, t in ranked[:limit]]
+        # Optional separated 30s previews (NEVER mixed into full results!)
+        previews_ranked: list[tuple[float, TrackRecord]] = []
+        for trk, _cdur in matching_canon or itunes_hits[:2]:
+            hay = set(_clean_tokens(f"{trk.title} {trk.artist}"))
+            recall = sum(1 for w in q_tokens if w in hay) / max(1, len(q_tokens))
+            prec = sum(1 for w in _clean_tokens(trk.title) if w in q_set) / max(1, len(_clean_tokens(trk.title)))
+            tl = f"{trk.title} {trk.album}".lower()
+            mod_pen = sum(3.0 for w in MODIFIER_WORDS if w in tl and w not in q_low)
+            previews_ranked.append((5.0 + recall * 2.0 + prec - mod_pen, trk))
+
+        verified_full.sort(key=lambda pair: pair[0], reverse=True)
+        previews_ranked.sort(key=lambda pair: pair[0], reverse=True)
+        yt_external.sort(key=lambda pair: pair[0], reverse=True)
+
+        full_list = [t for _, t in verified_full[:limit]]
+        return {
+            "results": full_list,
+            "previews": [t for _, t in previews_ranked[:4]],
+            "external": [t for _, t in yt_external[:6]],
+            "full_count": len(full_list),
+        }
 
     async def resolve_stream_url(self, track: TrackRecord, quality: str = "high") -> str:
         """Resolve and cache a direct audio stream URL ONLY from the track's own provider URL."""
@@ -678,7 +828,8 @@ class MusicService:
             self.cache_hits += 1
             return cached[0]
 
-        if _infer_provider(track.webpage_url, track.track_id) == "itunes":
+        provider = _infer_provider(track.webpage_url, track.track_id)
+        if provider in ("itunes", "audius"):
             safe = validate_public_url(track.webpage_url)
             self._stream_cache[cache_key] = (safe, now + 3600.0)
             return safe
@@ -805,6 +956,39 @@ class MusicService:
         scored.sort(key=lambda p: p[0], reverse=True)
         return [u for _, u in scored[:max_results]]
 
+    def _download_audius_track(self, track: TrackRecord, quality: str) -> Path:
+        safe_url = validate_public_url(track.webpage_url)
+        dest = self.download_dir / f"{track.track_id}_{quality}_{CACHE_VERSION}.mp3"
+        tmp = self.download_dir / f"{track.track_id}_{quality}_{CACHE_VERSION}.tmp"
+        self.provider_stats["audius"]["calls"] += 1
+        req = urllib.request.Request(safe_url, headers={"User-Agent": "Mozilla/5.0 (compatible; MusicByRelax/4.0)"})
+        with urllib.request.urlopen(req, timeout=22) as resp:
+            final_url = validate_public_url(resp.geturl())
+            del final_url
+            ct = (resp.headers.get("Content-Type") or "").lower()
+            if ct and not (ct.startswith("audio/") or "mp4" in ct or "mpeg" in ct or "octet-stream" in ct):
+                raise ValueError(f"Unexpected Audius stream content-type: {ct}")
+            data = resp.read(32 * 1024 * 1024)
+        if len(data) < 4096:
+            raise ValueError("Audius audio stream was empty.")
+        tmp.write_bytes(data)
+        tmp.replace(dest)
+        self.record_diag(
+            {
+                "stage": "download_ok",
+                "track_id": track.track_id,
+                "provider": "audius",
+                "provider_id": _infer_provider_id(track),
+                "expected_title": track.title[:60],
+                "resolved_title": track.title[:60],
+                "expected_dur": track.duration,
+                "resolved_dur": track.duration,
+                "cache_key": dest.name,
+                "cache_hit": False,
+            }
+        )
+        return dest
+
     def _download_itunes_preview(self, track: TrackRecord, quality: str) -> Path:
         safe_url = validate_public_url(track.webpage_url)
         host = (urlparse(safe_url).hostname or "").lower()
@@ -924,6 +1108,8 @@ class MusicService:
 
         if provider == "itunes":
             return self._download_itunes_preview(track, quality)
+        if provider == "audius":
+            return self._download_audius_track(track, quality)
 
         if track.duration and track.duration > self.max_duration_sec:
             raise ValueError(f"Track '{track.title}' exceeds max duration ({self.max_duration_sec}s).")
@@ -934,6 +1120,8 @@ class MusicService:
             raise RuntimeError("SoundCloud source is disabled by owner settings.")
 
         primary_err: Exception | None = None
+        if provider in ("soundcloud", "youtube"):
+            self.provider_stats[provider]["calls"] += 1
         try:
             path = self._try_ytdlp_download(track, quality, provider)
             if path:
@@ -949,13 +1137,16 @@ class MusicService:
             except Exception as exc:
                 primary_err = primary_err or exc
 
+        if provider in ("soundcloud", "youtube"):
+            self.provider_stats[provider]["errors"] += 1
+
         # NEVER substitute another song or cross-provider match onto this track_id.
         if primary_err:
             err_msg = str(primary_err)
             if "not a bot" in err_msg.lower() or "sign in" in err_msg.lower():
-                raise RuntimeError("YouTube requires authentication on cloud servers. Try the Official Preview or a Verified Full Track.") from primary_err
+                raise RuntimeError("Full song unavailable on server without YouTube cookies.") from primary_err
             raise primary_err
-        raise RuntimeError("Exact recording stream is unavailable from provider.")
+        raise RuntimeError("Full song unavailable from provider.")
 
     def _evict_lru_cache(self) -> None:
         if not self.download_dir.exists():
@@ -1045,24 +1236,42 @@ class MusicService:
         artist_is_label = any(lbl in artist_clean.lower() for lbl in LABEL_CHANNELS)
         artist_q = "" if artist_is_label else artist_clean.split(",")[0].split("&")[0].strip()
 
-        # 1. Verified iTunes related tracks by artist / title (always genuinely playable previews!)
-        if artist_q:
-            for trk, _dur in _search_itunes_sync(artist_q, limit=6):
-                collected.append(trk)
+        # Resolve canonical artist via iTunes metadata ONLY (never queueing 30s previews!)
+        if not artist_q or seed_track.track_id.startswith("sc_"):
+            try:
+                refs = _search_itunes_sync(" ".join(_clean_tokens(seed_track.title)[:4]) or seed_track.title, limit=1)
+                if refs:
+                    real_artist = refs[0][0].artist.split(",")[0].split("&")[0].strip()
+                    if real_artist and real_artist != "Unknown Artist":
+                        artist_q = real_artist
+            except Exception:
+                pass
 
-        # 2. SoundCloud tracks by artist when SoundCloud is enabled (strictly non-preview)
-        if self.enable_soundcloud and artist_q:
+        # 1. SoundCloud full-length tracks by real artist or clean seed query (strictly >= 45s, zero remixes/covers)
+        sc_seed = artist_q or " ".join(_clean_tokens(seed_track.title)[:3])
+        if self.enable_soundcloud and sc_seed:
             self.api_calls += 1
             try:
                 with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                    sdata = ydl.extract_info(f"scsearch8:{artist_q}", download=False)
+                    sdata = ydl.extract_info(f"scsearch10:{sc_seed}", download=False)
                 for entry in (sdata or {}).get("entries") or []:
                     if entry:
                         t = _to_track(entry, provider_hint="soundcloud")
-                        if t.webpage_url and not (t.duration and t.duration < 45):
+                        tl = t.title.lower()
+                        if (
+                            t.webpage_url
+                            and not (t.duration and (t.duration < 45 or t.duration > self.max_duration_sec))
+                            and not any(w in tl for w in MODIFIER_WORDS)
+                        ):
                             collected.append(t)
             except Exception:
                 pass
+
+        # 2. Audius DRM-free full-length tracks by artist/genre
+        if sc_seed:
+            for au in _search_audius_sync(sc_seed, limit=6):
+                if not any(w in au.title.lower() for w in MODIFIER_WORDS):
+                    collected.append(au)
 
         # 3. YouTube Mix only if cookies configured (so Up Next doesn't queue blocked tracks)
         vid = extract_youtube_id(seed_track.webpage_url)
@@ -1107,7 +1316,9 @@ class MusicService:
             if cand.track_id in blocked_ids:
                 continue
             prov = _infer_provider(cand.webpage_url, cand.track_id)
-            if prov != "itunes" and cand.duration and (cand.duration < 45 or cand.duration > self.max_duration_sec):
+            if prov == "itunes":
+                continue  # Never auto-recommend 30s previews
+            if cand.duration and (cand.duration < 45 or cand.duration > self.max_duration_sec):
                 continue
 
             norm = _normalize_title(cand.title)
