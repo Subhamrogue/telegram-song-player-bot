@@ -532,6 +532,45 @@ class TestProductionAppAndConcurrency(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             MusicDatabase("postgresql://user:pass@host/db", db_schema="bad;schema")
 
+    def test_reject_wrong_song_same_artist_mashup_and_cmaf_stub(self) -> None:
+        from music_service import _validate_audio_file
+
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = MusicService(Path(tmp))
+            so_high_canon = [
+                (make_track("it_11", "So High", "Sidhu Moose Wala", 30), 213),
+            ]
+            sc_wrong = TrackRecord(
+                track_id="sc_1280138911",
+                title="So High - Sidhu Moose Wala",
+                artist="Moose Wala Land",
+                album="",
+                duration=213,
+                webpage_url="https://soundcloud.com/x/so-high",
+                thumbnail="",
+            )
+            ok_295, _sc, _reason = svc._verify_full_candidate(sc_wrong, "295 Sidhu Moose Wala", so_high_canon)
+            self.assertFalse(ok_295)
+
+            kesariya_canon = [(make_track("it_22", "Kesariya", "Arijit Singh", 30), 268)]
+            sc_mashup = TrackRecord(
+                track_id="sc_1453609525",
+                title="Kesariya X Ku Lo Sa | DJ Sam",
+                artist="DJ Sam",
+                album="",
+                duration=225,
+                webpage_url="https://soundcloud.com/x/kesariya-mashup",
+                thumbnail="",
+            )
+            ok_mash, _sc2, _reason2 = svc._verify_full_candidate(sc_mashup, "Kesariya Arijit Singh", kesariya_canon)
+            self.assertFalse(ok_mash)
+
+            stub = Path(tmp) / "stub.m4a"
+            stub.write_bytes(b"\x00\x00\x00\x18stypmsdh" + b"\x00" * 30000)
+            with self.assertRaises(ValueError):
+                _validate_audio_file(stub, 216)
+            self.assertFalse(stub.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

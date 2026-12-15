@@ -28,7 +28,12 @@ logger = logging.getLogger(__name__)
 
 CACHE_VERSION = "v5"
 ITUNES_AUDIO_HOSTS = ("audio-ssl.itunes.apple.com", "audio.itunes.apple.com")
-AUDIUS_HOSTS = ("https://api.audius.co", "https://discoveryprovider.audius.co")
+AUDIUS_HOSTS = (
+    "https://api.audius.co",
+    "https://discoveryprovider.audius.co",
+    "https://discoveryprovider2.audius.co",
+    "https://discoveryprovider3.audius.co",
+)
 
 NOISE_KEYWORDS = (
     "interview",
@@ -99,6 +104,11 @@ MODIFIER_WORDS = (
     "bhojpuri",
     "rework",
     "re'work",
+    "dj",
+    "mashup",
+    "medley",
+    "nonstop",
+    "non-stop",
 )
 
 NOISE_WORDS_RE = re.compile(
@@ -112,10 +122,39 @@ NOISE_WORDS_RE = re.compile(
 EXTRA_SEARCH_NOISE = NOISE_KEYWORDS + ("loop", "looped", "10 minutes", "best part", "qawwali", "jukebox", "mashup")
 
 QUALITY_FORMATS = {
-    "high": "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio/best",
-    "medium": "bestaudio[ext=m4a][abr<=128]/bestaudio[ext=mp3][abr<=128]/bestaudio[abr<=128]/bestaudio[ext=m4a]/bestaudio",
+    "high": "bestaudio[protocol^=http][ext=mp3]/bestaudio[protocol^=http][ext=m4a]/bestaudio[ext=mp3]/bestaudio[ext=m4a]/bestaudio/best",
+    "medium": "bestaudio[protocol^=http][abr<=128]/bestaudio[ext=mp3][abr<=128]/bestaudio[ext=m4a][abr<=128]/bestaudio[abr<=128]/bestaudio[ext=m4a]/bestaudio",
     "low": "bestaudio[ext=m4a][abr<=64]/bestaudio[abr<=64]/worstaudio/bestaudio",
 }
+
+
+def _validate_audio_bytes_header(hdr: bytes) -> bool:
+    """Return True if leading bytes match an audio container/stream and not HTML/JSON/CMAF init stub."""
+    if not hdr or len(hdr) < 8:
+        return False
+    low = hdr[:64].lstrip().lower()
+    if low.startswith(b"{") or low.startswith(b"<") or b"styp" in hdr[:24]:
+        return False
+    if b"ftyp" in hdr[:24] or b"moov" in hdr[:64] or hdr[:3] == b"ID3" or hdr[:4] in (b"OggS", b"fLaC", b"ADIF"):
+        return True
+    # Raw MPEG ADTS / MP3 frame sync
+    return hdr[0] == 0xFF and (hdr[1] & 0xE0) == 0xE0
+
+
+def _validate_audio_file(path: Path, expected_duration: int) -> None:
+    """Ensure cached audio file is genuine playable audio and not an error JSON or tiny fragment stub."""
+    if not path.exists() or not path.is_file():
+        raise ValueError("Audio file missing after download.")
+    size = path.stat().st_size
+    min_size = 100 * 1024 if expected_duration >= 45 else 4096
+    if size < min_size:
+        path.unlink(missing_ok=True)
+        raise ValueError(f"Audio stream incomplete ({size} bytes < {min_size}).")
+    with path.open("rb") as fh:
+        hdr = fh.read(64)
+    if not _validate_audio_bytes_header(hdr):
+        path.unlink(missing_ok=True)
+        raise ValueError("Downloaded stream is not a valid audio container.")
 
 
 def _is_url(value: str) -> bool:
@@ -563,16 +602,23 @@ class MusicService:
         if cand.duration and cand.duration > self.max_duration_sec:
             return False, -99.0, "exceeds_max_duration"
 
-        # Reject unsolicited remakes, covers, karaoke, slowed, 16D, loops, qawwalis, etc.
-        if any(w in cand_title_low and w not in q_low for w in MODIFIER_WORDS):
+        # Reject unsolicited remakes, covers, karaoke, slowed, 16D, loops, qawwalis, DJ/mashups, etc.
+        if any(re.search(rf"\b{re.escape(w)}\b", cand_title_low) and w not in q_low for w in MODIFIER_WORDS):
             return False, -99.0, "unsolicited_modifier"
+        title_head = re.split(r"\s[-|–—]\s|\|", cand_title_low, maxsplit=1)[0]
+        if re.search(r"\b(?:x|vs)\b", title_head) and not re.search(r"\b(?:x|vs)\b", q_low):
+            return False, -99.0, "unsolicited_mashup"
 
         # Check match against canonical iTunes recording if available
+        q_set = set(q_tokens)
         best_canon: tuple[TrackRecord, int] | None = None
         best_canon_overlap = 0.0
         for ref_trk, ref_dur in canonical_refs:
             ref_title_set = set(_clean_tokens(ref_trk.title))
             if not ref_title_set:
+                continue
+            # Canonical reference title itself must overlap user query title tokens (prevents "295 Sidhu" -> "So High")
+            if q_set and not any(w in q_set for w in ref_title_set):
                 continue
             ov = sum(1 for w in ref_title_set if w in set(cand_title_tokens)) / len(ref_title_set)
             if ov > best_canon_overlap:
@@ -586,6 +632,13 @@ class MusicService:
             ref_artist_set = set(_clean_tokens(ref_trk.artist))
             ref_album_set = set(_clean_tokens(ref_trk.album))
             allowed = ref_title_set | ref_artist_set | ref_album_set
+
+            # Every non-artist token explicitly searched by the user should map onto candidate/reference
+            q_non_artist = [w for w in q_tokens if w not in ref_artist_set]
+            if q_non_artist:
+                q_title_cov = sum(1 for w in q_non_artist if w in set(cand_title_tokens) or w in ref_title_set) / len(q_non_artist)
+                if q_title_cov < 0.65:
+                    return False, -99.0, "query_song_mismatch"
 
             # Duration check eliminates wrong songs/loops/remakes (e.g. 499s Mat Pooch vs 249s Karta Hoon)
             if ref_dur > 0 and cand.duration > 0:
@@ -741,11 +794,16 @@ class MusicService:
         q_set = set(q_tokens)
         matching_canon: list[tuple[TrackRecord, int]] = []
         for trk, cdur in itunes_hits:
-            hay = set(_clean_tokens(f"{trk.title} {trk.artist}"))
-            if not q_set or sum(1 for w in q_set if w in hay) >= max(1, int(len(q_set) * 0.5 + 0.5)):
+            t_set = set(_clean_tokens(trk.title))
+            hay = t_set | set(_clean_tokens(trk.artist))
+            title_hits = sum(1 for w in t_set if w in q_set)
+            if not q_set or (
+                title_hits >= 1
+                and sum(1 for w in q_set if w in hay) >= max(1, int(len(q_set) * 0.5 + 0.5))
+            ):
                 matching_canon.append((trk, cdur))
 
-        canon_refs = matching_canon or itunes_hits
+        canon_refs = matching_canon
 
         # Secondary SoundCloud search using canonical title if primary query had movie/noise words
         verified_full: list[tuple[float, TrackRecord]] = []
@@ -961,18 +1019,40 @@ class MusicService:
         dest = self.download_dir / f"{track.track_id}_{quality}_{CACHE_VERSION}.mp3"
         tmp = self.download_dir / f"{track.track_id}_{quality}_{CACHE_VERSION}.tmp"
         self.provider_stats["audius"]["calls"] += 1
-        req = urllib.request.Request(safe_url, headers={"User-Agent": "Mozilla/5.0 (compatible; MusicByRelax/4.0)"})
-        with urllib.request.urlopen(req, timeout=22) as resp:
-            final_url = validate_public_url(resp.geturl())
-            del final_url
-            ct = (resp.headers.get("Content-Type") or "").lower()
-            if ct and not (ct.startswith("audio/") or "mp4" in ct or "mpeg" in ct or "octet-stream" in ct):
-                raise ValueError(f"Unexpected Audius stream content-type: {ct}")
-            data = resp.read(32 * 1024 * 1024)
-        if len(data) < 4096:
-            raise ValueError("Audius audio stream was empty.")
+
+        parsed = urlparse(safe_url)
+        candidate_urls = [safe_url]
+        for host in AUDIUS_HOSTS:
+            h_netloc = urlparse(host).netloc
+            if parsed.netloc != h_netloc:
+                candidate_urls.append(parsed._replace(netloc=h_netloc).geturl())
+
+        data = b""
+        last_err: Exception | None = None
+        for cand_url in candidate_urls:
+            try:
+                checked_url = validate_public_url(cand_url)
+                req = urllib.request.Request(checked_url, headers={"User-Agent": "Mozilla/5.0 (compatible; MusicByRelax/4.0)"})
+                with urllib.request.urlopen(req, timeout=11) as resp:
+                    validate_public_url(resp.geturl())
+                    ct = (resp.headers.get("Content-Type") or "").lower()
+                    if ct and not (ct.startswith("audio/") or "mp4" in ct or "mpeg" in ct or "octet-stream" in ct):
+                        raise ValueError(f"Unexpected Audius stream content-type: {ct}")
+                    chunk = resp.read(32 * 1024 * 1024)
+                if len(chunk) >= (100 * 1024 if track.duration >= 45 else 4096) and _validate_audio_bytes_header(chunk[:64]):
+                    data = chunk
+                    break
+                last_err = ValueError(f"Audius stream invalid/incomplete ({len(chunk)} bytes).")
+            except Exception as exc:
+                last_err = exc
+                continue
+
+        if not data:
+            self.provider_stats["audius"]["errors"] += 1
+            raise ValueError(f"Full song unavailable from Audius ({last_err}).")
         tmp.write_bytes(data)
         tmp.replace(dest)
+        _validate_audio_file(dest, track.duration)
         self.record_diag(
             {
                 "stage": "download_ok",
@@ -1079,8 +1159,11 @@ class MusicService:
                                 path.unlink(missing_ok=True)
                                 m4a_tmp.replace(m4a_final)
                                 path = m4a_final
+                            else:
+                                m4a_tmp.unlink(missing_ok=True)
                         except Exception:
                             m4a_tmp.unlink(missing_ok=True)
+                    _validate_audio_file(path, track.duration)
                     self.record_diag(
                         {
                             "stage": "download_ok",
