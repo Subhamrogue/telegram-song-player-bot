@@ -10,7 +10,7 @@ from typing import Any, Awaitable, Callable
 
 from aiohttp import web
 
-from music_service import MusicService
+from music_service import MusicService, enrich_track_dict
 from security import (
     SlidingWindowRateLimiter,
     VerifiedTelegramUser,
@@ -24,6 +24,42 @@ from storage import MusicDatabase, TrackRecord
 
 logger = logging.getLogger(__name__)
 FRONTEND_DIR = Path(__file__).resolve().parent / "frontend"
+
+AUDIO_MIME_MAP = {
+    ".m4a": "audio/mp4",
+    ".mp4": "audio/mp4",
+    ".aac": "audio/aac",
+    ".mp3": "audio/mpeg",
+    ".ogg": "audio/ogg",
+    ".opus": "audio/ogg",
+    ".webm": "audio/webm",
+    ".wav": "audio/wav",
+}
+
+
+def _enrich_dict_track(raw: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not raw or not isinstance(raw, dict) or not raw.get("track_id"):
+        return raw
+    try:
+        trk = TrackRecord(
+            track_id=str(raw["track_id"]),
+            title=str(raw.get("title") or ""),
+            artist=str(raw.get("artist") or "Unknown Artist"),
+            album=str(raw.get("album") or ""),
+            duration=int(raw.get("duration") or 0),
+            webpage_url=str(raw.get("webpage_url") or ""),
+            thumbnail=str(raw.get("thumbnail") or ""),
+            language=str(raw.get("language") or ""),
+            genre=str(raw.get("genre") or ""),
+            release_year=str(raw.get("release_year") or ""),
+        )
+        enriched = enrich_track_dict(trk)
+        for extra_k in ("queue_item_id", "is_recommended", "position"):
+            if extra_k in raw:
+                enriched[extra_k] = raw[extra_k]
+        return enriched
+    except Exception:
+        return raw
 
 
 class PlaybackController:
@@ -58,11 +94,16 @@ class PlaybackController:
         del is_owner  # Owner privilege never exposed in public Mini App state
         prefs = await self.db.get_preferences(user_id)
         session = await self.db.get_session(user_id)
-        current = session["current_track"]
+        current = _enrich_dict_track(session["current_track"])
+        session["current_track"] = current
+        session["queue"] = [_enrich_dict_track(q) for q in (session.get("queue") or [])]
         stream_url = (
             self.sign_stream_url(user_id, current["track_id"], prefs.quality) if current else ""
         )
         is_fav = await self.db.is_favorite(user_id, current["track_id"]) if current else False
+        playlists = await self.db.list_playlists(user_id)
+        for pl in playlists:
+            pl["tracks"] = [_enrich_dict_track(t) for t in (pl.get("tracks") or [])]
         return {
             "user": {"user_id": user_id},
             "bot_username": bot_username,
@@ -74,9 +115,9 @@ class PlaybackController:
             "session": session,
             "stream_url": stream_url,
             "is_favorite": is_fav,
-            "history": [t.to_dict() for t in await self.db.get_history(user_id, limit=25)],
-            "favorites": [t.to_dict() for t in await self.db.list_favorites(user_id)],
-            "playlists": await self.db.list_playlists(user_id),
+            "history": [enrich_track_dict(t) for t in await self.db.get_history(user_id, limit=25)],
+            "favorites": [enrich_track_dict(t) for t in await self.db.list_favorites(user_id)],
+            "playlists": playlists,
             "recent_searches": await self.db.get_recent_searches(user_id),
             "announcement": await self.db.get_setting("announcement", ""),
         }
@@ -88,6 +129,7 @@ class PlaybackController:
         *,
         seed_query: str = "",
         reset_recommendations: bool = True,
+        defer_recommendations: bool = False,
         is_owner: bool = False,
     ) -> dict[str, Any]:
         async with self._lock(user_id):
@@ -103,9 +145,34 @@ class PlaybackController:
             )
             await self.db.log_event("play", user_id, track.title)
             if reset_recommendations and prefs.autoplay:
-                await self._populate_recommendations(user_id, track, keep_manual=True)
+                if defer_recommendations:
+                    asyncio.create_task(self._populate_recommendations_bg(user_id, track))
+                else:
+                    await self._populate_recommendations(user_id, track, keep_manual=True)
             asyncio.create_task(self._warm_track(track, prefs.quality))
             return await self.build_user_state(user_id, is_owner=is_owner)
+
+    async def _populate_recommendations_bg(self, user_id: int, seed: TrackRecord) -> None:
+        try:
+            if (await self.db.get_setting("enable_recommendations", "1")) != "1":
+                return
+            history = await self.db.get_history(user_id, limit=25)
+            favs = await self.db.list_favorites(user_id)
+            recs = await self.music.recommend_tracks(
+                seed,
+                exclude_ids={t.track_id for t in history},
+                exclude_titles={t.title for t in history},
+                preferred_artists=[t.artist for t in favs[:8]],
+                count=8,
+            )
+            async with self._lock(user_id):
+                sess = await self.db.get_session(user_id)
+                cur = sess.get("current_track") or {}
+                if cur.get("track_id") != seed.track_id:
+                    return
+                await self.db.replace_recommended_queue(user_id, recs, keep_manual=True)
+        except Exception as exc:
+            logger.debug("Deferred recommendations skipped: %s", exc)
 
     async def next_track(self, user_id: int, *, is_owner: bool = False) -> dict[str, Any]:
         async with self._lock(user_id):
@@ -335,6 +402,9 @@ def create_player_app(
         resp.headers["Access-Control-Allow-Methods"] = "GET, POST, DELETE, OPTIONS"
         resp.headers["X-Content-Type-Options"] = "nosniff"
         resp.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        if not request.path.startswith("/stream/"):
+            resp.headers.setdefault("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+            resp.headers.setdefault("Pragma", "no-cache")
         return resp
 
     app = web.Application(middlewares=[security_headers_middleware])
@@ -378,7 +448,7 @@ def create_player_app(
         sess_tok = request.headers.get("X-Owner-Session", "").strip()
         if sess_tok:
             try:
-                return verify_owner_session_token(
+                owner_id = verify_owner_session_token(
                     sess_tok,
                     owner_ids,
                     bot_token,
@@ -390,6 +460,14 @@ def create_player_app(
                     text='{"error":"' + str(exc).replace('"', "'") + '"}',
                     content_type="application/json",
                 ) from exc
+            parts = sess_tok.split(".")
+            if len(parts) == 4 and await db.is_owner_session_revoked(parts[2]):
+                revoked_owner_jtis.add(parts[2])
+                raise web.HTTPUnauthorized(
+                    text='{"error":"Owner session has been logged out."}',
+                    content_type="application/json",
+                )
+            return owner_id
         tg_user = await _auth_user(request, require_owner=True)
         return tg_user.user_id
 
@@ -440,7 +518,7 @@ def create_player_app(
                     preferred_artists=[t.artist for t in favs[:6]],
                     count=8,
                 )
-                recs = [t.to_dict() for t in rec_tracks]
+                recs = [enrich_track_dict(t) for t in rec_tracks]
             except Exception as exc:
                 logger.debug("Home recommendations skipped: %s", exc)
         artists = []
@@ -459,34 +537,56 @@ def create_player_app(
         await db.record_search(user.user_id, q)
         await db.log_event("search", user.user_id, q)
         try:
-            results = await music.search_tracks(q, limit=10)
+            bundle = await music.search_tracks_detailed(q, limit=10)
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
         except Exception as exc:
             await db.log_event("error", user.user_id, f"search:{type(exc).__name__}")
             return web.json_response({"error": "Search failed. Please try again."}, status=502)
+        results = list(bundle.get("results") or [])
         for t in results:
             await db.upsert_track(t)
         return web.json_response(
             {
-                "results": [t.to_dict() for t in results],
+                "results": [enrich_track_dict(t) for t in results],
+                "full_count": len(results),
                 "recent_searches": await db.get_recent_searches(user.user_id),
             }
         )
 
     async def handle_me_play(request: web.Request) -> web.Response:
+        t0 = time.monotonic()
         user = await _auth_user(request)
         body = await request.json()
         try:
             track = _track_from_payload(body)
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
+        if track.track_id.startswith("it_") or track.track_id.startswith("meta_"):
+            return web.json_response({"error": "30-second previews have been disabled; full songs only."}, status=400)
         payload = await controller.play_track(
             user.user_id,
             track,
             seed_query=str(body.get("seed_query") or track.title),
             reset_recommendations=bool(body.get("reset_recommendations", True)),
+            defer_recommendations=bool(body.get("defer_recommendations", False)),
             is_owner=user.user_id in owner_ids,
+        )
+        meta = enrich_track_dict(track)
+        await db.log_event("play_full", user.user_id, f"{meta['provider']}:{track.track_id}")
+        music.record_diag(
+            {
+                "stage": "api_play",
+                "user_id": user.user_id,
+                "track_id": track.track_id,
+                "provider": meta["provider"],
+                "provider_id": meta["provider_id"],
+                "playback_type": meta["playback_type"],
+                "expected_title": track.title[:60],
+                "expected_artist": track.artist[:40],
+                "expected_dur": track.duration,
+                "elapsed_ms": int((time.monotonic() - t0) * 1000),
+            }
         )
         return web.json_response(payload)
 
@@ -644,6 +744,7 @@ def create_player_app(
         return web.json_response({"ok": True, "track_id": track_id})
 
     async def handle_stream(request: web.Request) -> web.StreamResponse:
+        t0 = time.monotonic()
         track_id = request.match_info["track_id"]
         token = request.query.get("st", "")
         quality = request.query.get("q", "high")
@@ -654,14 +755,80 @@ def create_player_app(
 
         track = await db.get_track(track_id)
         if not track:
-            return web.json_response({"error": "Track not found."}, status=404)
+            return web.json_response({"error": "Track metadata not found."}, status=404)
 
+        meta = enrich_track_dict(track)
+        before_hits = music.cache_hits
         try:
             filepath = await music.ensure_downloaded(track, quality)
         except Exception as exc:
+            err_msg = str(exc) or "Full song unavailable."
             await db.log_event("error", user_id, f"stream:{track_id}:{type(exc).__name__}")
-            return web.json_response({"error": "Track stream unavailable."}, status=502)
-        return web.FileResponse(path=filepath)
+            await db.log_event("track_unavailable", user_id, f"{meta['provider']}:{track_id}")
+            music.record_diag(
+                {
+                    "stage": "stream_error",
+                    "track_id": track_id,
+                    "provider": meta["provider"],
+                    "expected_title": track.title[:60],
+                    "status": 502,
+                    "error": err_msg[:140],
+                    "elapsed_ms": int((time.monotonic() - t0) * 1000),
+                }
+            )
+            return web.json_response(
+                {
+                    "error": err_msg,
+                    "track_id": track_id,
+                    "provider": meta["provider"],
+                },
+                status=502,
+            )
+
+        cache_hit = music.cache_hits > before_hits
+        mime_type = AUDIO_MIME_MAP.get(filepath.suffix.lower(), "audio/mpeg")
+        music.record_diag(
+            {
+                "stage": "stream_ready",
+                "track_id": track_id,
+                "provider": meta["provider"],
+                "playback_type": meta["playback_type"],
+                "content_type": mime_type,
+                "cache_key": filepath.name,
+                "cache_hit": cache_hit,
+                "elapsed_ms": int((time.monotonic() - t0) * 1000),
+            }
+        )
+        return web.FileResponse(
+            path=filepath,
+            headers={
+                "Content-Type": mime_type,
+                "Cache-Control": "private, max-age=300",
+                "X-Track-Id": track_id,
+                "X-Resolved-Provider": str(meta["provider"]),
+                "X-Playback-Type": str(meta["playback_type"]),
+                "X-Cache-Hit": "1" if cache_hit else "0",
+            },
+        )
+
+    async def handle_me_diag_event(request: web.Request) -> web.Response:
+        user = await _auth_user(request)
+        body = await request.json()
+        music.record_diag(
+            {
+                "stage": "client_event",
+                "user_id": user.user_id,
+                "event": str(body.get("event") or "")[:40],
+                "track_id": str(body.get("track_id") or "")[:32],
+                "detail": str(body.get("detail") or "")[:140],
+                "build": str(body.get("build") or "")[:24],
+            }
+        )
+        return web.json_response({"ok": True})
+
+    async def handle_owner_diagnostics(request: web.Request) -> web.Response:
+        await _auth_owner(request)
+        return web.json_response({"logs": list(music.diag_logs)})
 
     # --- Owner Dashboard APIs (Strictly Private) ---
     async def handle_owner_auth(request: web.Request) -> web.Response:
@@ -682,8 +849,9 @@ def create_player_app(
         owner_id = await _auth_owner(request)
         sess_tok = request.headers.get("X-Owner-Session", "").strip()
         parts = sess_tok.split(".")
-        if len(parts) == 4:
+        if len(parts) == 4 and parts[1].isdigit():
             revoked_owner_jtis.add(parts[2])
+            await db.revoke_owner_session(parts[2], int(parts[1]))
         await db.log_event("owner_logout", owner_id, "manual_logout")
         return web.json_response({"ok": True})
 
@@ -691,6 +859,13 @@ def create_player_app(
         await _auth_owner(request)
         metrics = await db.get_owner_metrics()
         metrics["cache"] = music.cache_stats()
+        metrics["provider_stats"] = music.provider_stats
+        stream_timings = [
+            int(e["elapsed_ms"])
+            for e in music.diag_logs
+            if e.get("stage") in ("stream_ready", "api_play") and isinstance(e.get("elapsed_ms"), int)
+        ]
+        metrics["avg_startup_ms"] = round(sum(stream_timings) / len(stream_timings), 1) if stream_timings else None
         metrics["rate_limit_blocked"] = limiter.total_blocked
         metrics["uptime_sec"] = int(time.monotonic() - start_monotonic)
         db_info = metrics.get("database") or {}
@@ -816,11 +991,13 @@ def create_player_app(
     app.router.add_post("/api/me/preferences", handle_preferences)
     app.router.add_post("/api/me/history/clear", handle_history_clear)
     app.router.add_post("/api/me/send/{track_id}", handle_send_audio)
+    app.router.add_post("/api/me/diag-event", handle_me_diag_event)
     app.router.add_get("/stream/{track_id}", handle_stream)
 
     app.router.add_post("/api/owner/auth", handle_owner_auth)
     app.router.add_post("/api/owner/logout", handle_owner_logout)
     app.router.add_get("/api/owner/dashboard", handle_owner_dashboard)
+    app.router.add_get("/api/owner/diagnostics", handle_owner_diagnostics)
     app.router.add_post("/api/owner/ban", handle_owner_ban)
     app.router.add_post("/api/owner/user-limit", handle_owner_user_limit)
     app.router.add_post("/api/owner/settings", handle_owner_settings)

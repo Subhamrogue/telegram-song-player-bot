@@ -211,6 +211,10 @@
           </div>
         </div>
         <div class="card glass">
+          <h2>Provider Health &amp; Availability</h2>
+          <div id="provider-health" class="mono" style="font-size:12px"></div>
+        </div>
+        <div class="card glass">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
             <h2 style="margin:0">Audio Cache Controls</h2>
             <button id="purge-cache-btn" class="btn danger" type="button">Purge Cache</button>
@@ -441,12 +445,20 @@
           ["DAU (24h)", d.daily_active_users],
           ["MAU (30d)", d.monthly_active_users],
           ["Active Sessions", d.active_sessions],
-          ["Songs Played", d.total_songs_played],
+          ["Full-Length Plays", d.full_length_plays ?? 0],
+          ["Success Rate", (d.playback_success_rate ?? 100) + "%"],
+          ["Unavailable Tracks", d.unavailable_tracks_count ?? 0],
+          ["Avg Startup", d.avg_startup_ms != null ? d.avg_startup_ms + " ms" : "Unavailable"],
           ["Songs Shared", d.total_songs_shared],
           ["Playback Errors", d.playback_errors],
           ["Rate-Limit Blocks", d.rate_limit_blocked],
         ];
         document.getElementById("kpis").innerHTML = kpis.map(([k, v]) => `<div class="stat glass"><span>${k}</span><strong class="mono">${v}</strong></div>`).join("");
+        const pStats = d.provider_stats || {};
+        document.getElementById("provider-health").innerHTML = Object.keys(pStats).map(p => {
+          const st = pStats[p] || {};
+          return `<div class="row"><strong style="text-transform:capitalize">${p}</strong><span>Calls: ${st.calls || 0} • Errors: ${st.errors || 0}</span></div>`;
+        }).join("") || "No provider traffic yet.";
         renderChart(d.daily_plays || []);
 
         document.getElementById("pop-tracks").innerHTML = (d.popular_tracks || []).map(t => `<div class="row"><span>${t.title.replace(/</g,"&lt;")} <small style="color:var(--dim)">— ${t.artist.replace(/</g,"&lt;")}</small></span><strong class="mono">${t.plays}</strong></div>`).join("") || "No playback history yet.";

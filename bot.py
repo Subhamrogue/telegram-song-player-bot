@@ -655,6 +655,9 @@ async def main() -> None:
         raise RuntimeError("BOT_TOKEN environment variable is not set.")
 
     await DB.connect()
+    removed_legacy = MUSIC.purge_legacy_cache()
+    if removed_legacy:
+        logger.info("Purged %d stale pre-v3 cached audio file(s).", removed_legacy)
     if DB.is_postgres and DB_PATH.is_file():
         mig = await DB.migrate_from_sqlite(DB_PATH)
         logger.info("SQLite -> PostgreSQL migration status: %s", mig)

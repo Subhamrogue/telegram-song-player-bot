@@ -87,7 +87,8 @@ class MusicDatabase:
                 raise RuntimeError("asyncpg package is required for PostgreSQL URLs.")
 
             async def _init_pg_conn(conn: Any) -> None:
-                await conn.execute(f'SET search_path TO "{self.db_schema}", public')
+                if self.db_schema != "public":
+                    await conn.execute(f'SET search_path TO "{self.db_schema}", public')
 
             ssl_mode: Any = "require" if "localhost" not in self.db_path and "127.0.0.1" not in self.db_path else None
             # Disable statement cache so Supavisor / PgBouncer transaction & session poolers work reliably.
@@ -124,12 +125,21 @@ class MusicDatabase:
             raise RuntimeError("MusicDatabase SQLite connection is not connected.")
 
     # --- Query Helpers ---
+    async def _pg_set_local_schema(self, conn: Any) -> None:
+        if self.db_schema != "public":
+            await conn.execute(f'SET LOCAL search_path TO "{self.db_schema}", public')
+
     async def _execute(self, sql: str, params: tuple[Any, ...] | list[Any] = ()) -> int:
         self._assert_ready()
         if self.is_postgres:
             pg_sql = _to_pg_sql(sql)
             async with self._pool.acquire() as conn:
-                status = await conn.execute(pg_sql, *params)
+                if self.db_schema != "public":
+                    async with conn.transaction():
+                        await self._pg_set_local_schema(conn)
+                        status = await conn.execute(pg_sql, *params)
+                else:
+                    status = await conn.execute(pg_sql, *params)
             # Parse rowcount from statuses like "DELETE 1" or "UPDATE 2"
             parts = str(status).split()
             return int(parts[-1]) if parts and parts[-1].isdigit() else 0
@@ -141,8 +151,13 @@ class MusicDatabase:
     async def _fetchone(self, sql: str, params: tuple[Any, ...] | list[Any] = ()) -> Any:
         self._assert_ready()
         if self.is_postgres:
+            pg_sql = _to_pg_sql(sql)
             async with self._pool.acquire() as conn:
-                return await conn.fetchrow(_to_pg_sql(sql), *params)
+                if self.db_schema != "public":
+                    async with conn.transaction():
+                        await self._pg_set_local_schema(conn)
+                        return await conn.fetchrow(pg_sql, *params)
+                return await conn.fetchrow(pg_sql, *params)
         assert self._conn is not None
         cur = await self._conn.execute(sql, params)
         return await cur.fetchone()
@@ -150,8 +165,13 @@ class MusicDatabase:
     async def _fetchall(self, sql: str, params: tuple[Any, ...] | list[Any] = ()) -> list[Any]:
         self._assert_ready()
         if self.is_postgres:
+            pg_sql = _to_pg_sql(sql)
             async with self._pool.acquire() as conn:
-                return list(await conn.fetch(_to_pg_sql(sql), *params))
+                if self.db_schema != "public":
+                    async with conn.transaction():
+                        await self._pg_set_local_schema(conn)
+                        return list(await conn.fetch(pg_sql, *params))
+                return list(await conn.fetch(pg_sql, *params))
         assert self._conn is not None
         cur = await self._conn.execute(sql, params)
         return list(await cur.fetchall())
@@ -271,6 +291,11 @@ class MusicDatabase:
                 failed_count INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL DEFAULT (unixepoch())
             );
+
+            CREATE TABLE IF NOT EXISTS revoked_owner_sessions (
+                jti TEXT PRIMARY KEY,
+                expires_at INTEGER NOT NULL
+            );
             """
         )
         await self._conn.commit()
@@ -289,6 +314,7 @@ class MusicDatabase:
             "app_events",
             "app_settings",
             "broadcast_logs",
+            "revoked_owner_sessions",
             "schema_migrations",
         )
         stmts = [
@@ -423,20 +449,28 @@ class MusicDatabase:
                 created_at BIGINT NOT NULL DEFAULT EXTRACT(EPOCH FROM NOW())::BIGINT
             )
             """,
+            """
+            CREATE TABLE IF NOT EXISTS revoked_owner_sessions (
+                jti TEXT PRIMARY KEY,
+                expires_at BIGINT NOT NULL
+            )
+            """,
             "INSERT INTO schema_migrations (version) VALUES ('v1_core_tables') ON CONFLICT (version) DO NOTHING",
         ]
         async with self._pool.acquire() as conn:
-            for stmt in stmts:
-                await conn.execute(stmt)
-            # Enforce RLS and lock down Supabase PostgREST public roles on every table.
-            for tbl in tables:
-                await conn.execute(f'ALTER TABLE "{self.db_schema}"."{tbl}" ENABLE ROW LEVEL SECURITY')
-            await conn.execute(
-                f'DO $$ BEGIN '
-                f'IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = \'anon\') THEN '
-                f'REVOKE ALL ON ALL TABLES IN SCHEMA "{self.db_schema}" FROM anon, authenticated; '
-                f'END IF; END $$;'
-            )
+            async with conn.transaction():
+                await self._pg_set_local_schema(conn)
+                for stmt in stmts:
+                    await conn.execute(stmt)
+                # Enforce RLS and lock down Supabase PostgREST public roles on every table.
+                for tbl in tables:
+                    await conn.execute(f'ALTER TABLE "{self.db_schema}"."{tbl}" ENABLE ROW LEVEL SECURITY')
+                await conn.execute(
+                    f'DO $$ BEGIN '
+                    f'IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = \'anon\') THEN '
+                    f'REVOKE ALL ON ALL TABLES IN SCHEMA "{self.db_schema}" FROM anon, authenticated; '
+                    f'END IF; END $$;'
+                )
 
     async def migrate_from_sqlite(self, sqlite_path: str | Path) -> dict[str, int]:
         """Idempotently copy existing SQLite data into PostgreSQL preserving IDs."""
@@ -473,6 +507,7 @@ class MusicDatabase:
 
         async with self._pool.acquire() as conn:
             async with conn.transaction():
+                await self._pg_set_local_schema(conn)
                 for r in users:
                     await conn.execute(
                         """
@@ -557,7 +592,12 @@ class MusicDatabase:
                         int(r["id"]), str(r["message"]), int(r["sent_count"]), int(r["delivered_count"]), int(r["failed_count"]), int(r["created_at"]),
                     )
                 for tbl in ("queue_items", "playback_history", "playlists", "playlist_tracks", "search_history", "app_events", "broadcast_logs"):
-                    await conn.execute(f"SELECT setval(pg_get_serial_sequence('{tbl}', 'id'), COALESCE((SELECT MAX(id) FROM {tbl}), 1))")
+                    max_id = await conn.fetchval(f'SELECT MAX(id) FROM "{self.db_schema}"."{tbl}"')
+                    if max_id is not None:
+                        await conn.execute(
+                            f"SELECT setval(pg_get_serial_sequence('\"{self.db_schema}\".\"{tbl}\"', 'id'), $1, true)",
+                            int(max_id),
+                        )
                 await conn.execute("INSERT INTO schema_migrations (version) VALUES ('sqlite_migrated_v1') ON CONFLICT (version) DO NOTHING")
         return counts
 
@@ -1008,6 +1048,27 @@ class MusicDatabase:
             (user_id, event_type, detail[:300], int(time.time())),
         )
 
+    async def revoke_owner_session(self, jti: str, expires_at: int) -> None:
+        now = int(time.time())
+        await self._execute("DELETE FROM revoked_owner_sessions WHERE expires_at < ?", (now,))
+        await self._execute(
+            """
+            INSERT INTO revoked_owner_sessions (jti, expires_at) VALUES (?, ?)
+            ON CONFLICT(jti) DO UPDATE SET expires_at = excluded.expires_at
+            """,
+            (jti, int(expires_at)),
+        )
+
+    async def is_owner_session_revoked(self, jti: str) -> bool:
+        if not jti:
+            return False
+        now = int(time.time())
+        row = await self._fetchone(
+            "SELECT 1 AS ok FROM revoked_owner_sessions WHERE jti = ? AND expires_at >= ?",
+            (jti, now),
+        )
+        return row is not None
+
     async def get_setting(self, key: str, default: str = "") -> str:
         row = await self._fetchone("SELECT value FROM app_settings WHERE key = ?", (key,))
         return str(row["value"]) if row else default
@@ -1168,12 +1229,24 @@ class MusicDatabase:
             )
         ]
 
+        full_plays = int((await self._fetchone("SELECT COUNT(*) AS c FROM app_events WHERE event_type = 'play_full'"))["c"])
+        preview_plays = int((await self._fetchone("SELECT COUNT(*) AS c FROM app_events WHERE event_type = 'play_preview'"))["c"])
+        unavail_count = int((await self._fetchone("SELECT COUNT(*) AS c FROM app_events WHERE event_type = 'track_unavailable'"))["c"])
+        stream_attempts = full_plays + preview_plays + total_errors
+        success_rate = round(((full_plays + preview_plays) / stream_attempts) * 100.0, 1) if stream_attempts else 100.0
+        failure_rate = round((total_errors / stream_attempts) * 100.0, 1) if stream_attempts else 0.0
+
         return {
             "total_users": total_users,
             "daily_active_users": dau,
             "monthly_active_users": mau,
             "active_sessions": active_sessions,
             "total_songs_played": total_plays,
+            "full_length_plays": full_plays,
+            "preview_plays": preview_plays,
+            "unavailable_tracks_count": unavail_count,
+            "playback_success_rate": success_rate,
+            "playback_failure_rate": failure_rate,
             "total_songs_shared": total_shares,
             "playback_errors": total_errors,
             "popular_searches": popular_searches,

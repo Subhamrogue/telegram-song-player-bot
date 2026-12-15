@@ -142,14 +142,13 @@ class TestRecommendationAndCache(unittest.TestCase):
             self.assertFalse(f1.exists())
             self.assertTrue(f2.exists())
 
+    @patch("music_service._search_itunes_sync", return_value=[])
     @patch("music_service.yt_dlp.YoutubeDL")
-    def test_soundcloud_fallback_on_youtube_bot_block(self, mock_ydl_cls: MagicMock) -> None:
+    def test_no_cross_provider_substitution_on_youtube_block(self, mock_ydl_cls: MagicMock, _mock_it) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             svc = MusicService(d, max_duration_sec=600)
-            trk = make_track("ytfail1", "Tum Hi Ho", "Arijit Singh", 260)
-            fallback_file = d / "ytfail1_high.mp3"
-            fallback_file.write_bytes(b"MP3DATA")
+            trk = make_track("yt_dQw4w9WgXcQ", "Tum Hi Ho", "Arijit Singh", 260)
 
             ydl = mock_ydl_cls.return_value.__enter__.return_value
 
@@ -159,22 +158,27 @@ class TestRecommendationAndCache(unittest.TestCase):
                 if target.startswith("scsearch"):
                     return {
                         "entries": [
-                            {"title": "Tum Hi Ho (Slowed + Reverb)", "duration": 310, "webpage_url": "https://soundcloud.com/a/slow"},
-                            {"title": "Tum Hi Ho - Arijit Singh", "duration": 260, "webpage_url": "https://soundcloud.com/a/orig"},
+                            {"id": "2", "title": "Tum Hi Ho (Slowed + Reverb)", "duration": 310, "webpage_url": "https://soundcloud.com/a/slow"},
+                            {"id": "1", "title": "Tum Hi Ho - Arijit Singh", "duration": 260, "webpage_url": "https://soundcloud.com/a/orig"},
                         ]
                     }
-                if target == "https://soundcloud.com/a/orig":
-                    return {"id": "sc1", "ext": "mp3"}
                 return None
 
             ydl.extract_info.side_effect = _extract
-            ydl.prepare_filename.return_value = str(fallback_file)
 
-            result = svc._sync_download(trk, "high")
-            self.assertEqual(result, fallback_file)
+            # Must refuse to play a SoundCloud file under a YouTube track's metadata
+            with self.assertRaises(RuntimeError):
+                svc._sync_download(trk, "high")
 
+            # Diagnostic helper strictly picks exact original over slowed+reverb
+            self.assertEqual(svc._pick_soundcloud_candidates(trk, max_results=2), ["https://soundcloud.com/a/orig"])
+
+    @patch("music_service._search_archive_sync", return_value=[])
+    @patch("music_service._search_hearthis_sync", return_value=[])
+    @patch("music_service._search_audius_sync", return_value=[])
+    @patch("music_service._lookup_canonical_metadata_sync", return_value=[])
     @patch("music_service.yt_dlp.YoutubeDL")
-    def test_clean_song_queries_and_merged_search(self, mock_ydl_cls) -> None:
+    def test_clean_song_queries_and_merged_search(self, mock_ydl_cls, _mock_it, _mock_au, _mock_ht, _mock_ia) -> None:
         from music_service import extract_clean_song_queries
 
         qs = extract_clean_song_queries(
@@ -191,14 +195,14 @@ class TestRecommendationAndCache(unittest.TestCase):
                 if target.startswith("scsearch"):
                     return {
                         "entries": [
-                            {"title": "Preview Clip", "duration": 30, "webpage_url": "https://soundcloud.com/a/prev"},
-                            {"title": "Apna Bana Le", "duration": 240, "webpage_url": "https://soundcloud.com/a/full"},
+                            {"id": "prev1", "title": "Preview Clip", "duration": 30, "webpage_url": "https://soundcloud.com/a/prev"},
+                            {"id": "full1", "title": "Apna Bana Le", "duration": 240, "webpage_url": "https://soundcloud.com/a/full"},
                         ]
                     }
                 if target.startswith("ytsearch"):
                     return {
                         "entries": [
-                            {"title": "Apna Bana Le YT", "duration": 250, "webpage_url": "https://youtube.com/watch?v=abcdefghijk"},
+                            {"id": "abcdefghijk", "title": "Apna Bana Le YT", "duration": 250, "webpage_url": "https://youtube.com/watch?v=abcdefghijk"},
                         ]
                     }
                 return None
@@ -209,6 +213,7 @@ class TestRecommendationAndCache(unittest.TestCase):
             self.assertNotIn("https://soundcloud.com/a/prev", urls)
             self.assertIn("https://soundcloud.com/a/full", urls)
             self.assertEqual(urls[0], "https://soundcloud.com/a/full")
+            self.assertTrue(results[0].track_id.startswith("sc_"))
 
 
 class TestProductionAppAndConcurrency(unittest.IsolatedAsyncioTestCase):
@@ -428,12 +433,189 @@ class TestProductionAppAndConcurrency(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(dash["recent_broadcasts"][0]["delivered"], 2)
             self.assertIn("db_engine", dash["telemetry"])
 
+    @patch("music_service._search_itunes_sync", return_value=[])
+    def test_strict_soundcloud_fallback_rejects_mismatched_songs(self, _mock_it) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = MusicService(Path(tmp), max_duration_sec=600)
+            yt_track = TrackRecord(
+                track_id="yt_-OYTPbOGWEU",
+                title="Karta Hoon (Official MV) : Gurman | Saaheal | New Hindi Song 2026",
+                artist="Kollabz",
+                album="",
+                duration=251,
+                webpage_url="https://www.youtube.com/watch?v=-OYTPbOGWEU",
+                thumbnail="",
+            )
+            fake_entries = [
+                {"id": "1", "title": "Mat Pooch Mere Mehboob Sanam Tujhe Kitna Pyar Mein Karta Hoon", "uploader": "Shony Jutt", "duration": 499, "webpage_url": "https://soundcloud.com/x/mat-pooch"},
+                {"id": "2", "title": "Fariyad main tujhse karta hoon-original", "uploader": "Musa Qureshi", "duration": 231, "webpage_url": "https://soundcloud.com/x/fariyad"},
+                {"id": "3", "title": "Ride Karta Hoon", "uploader": "Rap'Ops", "duration": 172, "webpage_url": "https://soundcloud.com/x/ride"},
+            ]
+            with patch("music_service.yt_dlp.YoutubeDL") as mock_ydl_cls:
+                ydl = mock_ydl_cls.return_value.__enter__.return_value
+                ydl.extract_info.return_value = {"entries": fake_entries}
+                # None of the unrelated songs should ever match under Karta Hoon - Gurman
+                self.assertEqual(svc._pick_soundcloud_candidates(yt_track, max_results=3), [])
+
+                # Exact song & plausible duration should still match cleanly
+                valid_entries = fake_entries + [
+                    {"id": "4", "title": "Karta Hoon - Gurman", "uploader": "Gurman Official", "duration": 250, "webpage_url": "https://soundcloud.com/x/karta-hoon-gurman"}
+                ]
+                ydl.extract_info.return_value = {"entries": valid_entries}
+                self.assertEqual(
+                    svc._pick_soundcloud_candidates(yt_track, max_results=3),
+                    ["https://soundcloud.com/x/karta-hoon-gurman"],
+                )
+
+    def test_underscored_credit_heavy_canonical_match_and_no_preview_recs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = MusicService(Path(tmp), max_duration_sec=600)
+            canon = [
+                (
+                    TrackRecord(
+                        track_id="it_1602184669",
+                        title="Srivalli",
+                        artist="Javed Ali",
+                        album="Pushpa the Rise Part - 01",
+                        duration=30,
+                        webpage_url="https://audio-ssl.itunes.apple.com/example.m4a",
+                        thumbnail="",
+                    ),
+                    224,
+                )
+            ]
+            sc_credit = TrackRecord(
+                track_id="sc_1178453878",
+                title="Pushpa__Srivalli_-_Lyrical__Hindi____Allu_Arjun%2C_Rashmika_Mandanna___Javed_Ali___DSP___Sukumar(128",
+                artist="M.Usman",
+                album="",
+                duration=224,
+                webpage_url="https://soundcloud.com/musman/srivalli",
+                thumbnail="",
+            )
+            ok, _sc, reason = svc._verify_full_candidate(sc_credit, "Srivalli Pushpa", canon)
+            self.assertTrue(ok, reason)
+
+            # Recommendations must strictly exclude iTunes 30s previews
+            recs = svc.rank_and_filter_candidates(
+                [canon[0][0], sc_credit],
+                seed_track=make_track("seed_x", "Saami Saami", "Sunidhi Chauhan", 220),
+                exclude_ids=set(),
+                exclude_titles=set(),
+                preferred_artists=[],
+                count=5,
+            )
+            self.assertEqual([r.track_id for r in recs], ["sc_1178453878"])
+
+    async def test_revoked_owner_session_persists_across_app_restarts(self) -> None:
+        hdr_owner = {"X-Telegram-Init-Data": build_signed_init_data(9999, username="owner")}
+        auth_res = await self.client.post("/api/owner/auth", headers=hdr_owner)
+        self.assertEqual(auth_res.status, 200)
+        tok = (await auth_res.json())["owner_session"]
+        self.assertEqual((await self.client.post("/api/owner/logout", headers={"X-Owner-Session": tok})).status, 200)
+
+        # Simulate full server restart by instantiating a brand-new app against the same DB
+        app_restarted = create_player_app(
+            db=self.db,
+            music=self.music,
+            controller=self.controller,
+            bot_token=TEST_BOT_TOKEN,
+            owner_ids={9999},
+            rate_limiter=SlidingWindowRateLimiter(default_rpm=500),
+        )
+        async with TestClient(TestServer(app_restarted)) as cli2:
+            res = await cli2.get("/api/owner/dashboard", headers={"X-Owner-Session": tok})
+            self.assertEqual(res.status, 401)
+
     def test_postgres_sql_translator_and_schema_guard(self) -> None:
         from storage import _to_pg_sql
 
         self.assertEqual(_to_pg_sql("SELECT * FROM users WHERE user_id = ? AND theme = ?"), "SELECT * FROM users WHERE user_id = $1 AND theme = $2")
         with self.assertRaises(ValueError):
             MusicDatabase("postgresql://user:pass@host/db", db_schema="bad;schema")
+
+    def test_reject_wrong_song_same_artist_mashup_and_cmaf_stub(self) -> None:
+        from music_service import _validate_audio_file
+
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = MusicService(Path(tmp))
+            so_high_canon = [
+                (make_track("it_11", "So High", "Sidhu Moose Wala", 30), 213),
+            ]
+            sc_wrong = TrackRecord(
+                track_id="sc_1280138911",
+                title="So High - Sidhu Moose Wala",
+                artist="Moose Wala Land",
+                album="",
+                duration=213,
+                webpage_url="https://soundcloud.com/x/so-high",
+                thumbnail="",
+            )
+            ok_295, _sc, _reason = svc._verify_full_candidate(sc_wrong, "295 Sidhu Moose Wala", so_high_canon)
+            self.assertFalse(ok_295)
+
+            kesariya_canon = [(make_track("it_22", "Kesariya", "Arijit Singh", 30), 268)]
+            sc_mashup = TrackRecord(
+                track_id="sc_1453609525",
+                title="Kesariya X Ku Lo Sa | DJ Sam",
+                artist="DJ Sam",
+                album="",
+                duration=225,
+                webpage_url="https://soundcloud.com/x/kesariya-mashup",
+                thumbnail="",
+            )
+            ok_mash, _sc2, _reason2 = svc._verify_full_candidate(sc_mashup, "Kesariya Arijit Singh", kesariya_canon)
+            self.assertFalse(ok_mash)
+
+            heeriye_canon = [(make_track("meta_h", "Heeriye", "Jasleen Royal & Arijit Singh", 194), 194)]
+            sc_bilal = TrackRecord(
+                track_id="sc_187297974",
+                title="Heeriye - (Bilal Saeed) - (4songs.PK)",
+                artist="hummaira",
+                album="",
+                duration=195,
+                webpage_url="https://soundcloud.com/x/heeriye-bilal",
+                thumbnail="",
+            )
+            ok_bilal, _sc3, _reason3 = svc._verify_full_candidate(sc_bilal, "Heeriye Jasleen Royal Arijit Singh", heeriye_canon)
+            self.assertFalse(ok_bilal)
+
+            stub = Path(tmp) / "stub.m4a"
+            stub.write_bytes(b"\x00\x00\x00\x18stypmsdh" + b"\x00" * 30000)
+            with self.assertRaises(ValueError):
+                _validate_audio_file(stub, 216)
+            self.assertFalse(stub.exists())
+
+    async def test_no_previews_no_external_and_tight_duration_full_match(self) -> None:
+        from music_service import _infer_provider, enrich_track_dict
+
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = MusicService(Path(tmp))
+            butta_canon = [(make_track("meta_1", "Butta Bomma", "Armaan Malik & Thaman S", 198), 198)]
+            au_butta = TrackRecord(
+                track_id="au_bbMRb",
+                title="Butta Bomma",
+                artist="Telugu Lyrics",
+                album="",
+                duration=196,
+                webpage_url="https://api.audius.co/v1/tracks/bbMRb/stream?app_name=MusicByRelax",
+                thumbnail="",
+            )
+            ok_butta, _s, reason = svc._verify_full_candidate(au_butta, "Butta Bomma Armaan Malik", butta_canon)
+            self.assertTrue(ok_butta, reason)
+            meta_dict = enrich_track_dict(au_butta)
+            self.assertEqual(meta_dict["playback_type"], "full")
+            self.assertNotIn("external_url", meta_dict)
+            self.assertEqual(_infer_provider("https://hearthis.app/a/b/listen/", "ht_123"), "hearthis")
+            self.assertEqual(_infer_provider("https://archive.org/download/a/b.mp3", "ia_a"), "archive")
+
+        hdr_u = {"X-Telegram-Init-Data": build_signed_init_data(1001, username="alice")}
+        bad_play = await self.client.post(
+            "/api/me/play",
+            headers=hdr_u,
+            json={"track": {"track_id": "it_999", "title": "Old Preview", "artist": "X", "duration": 30, "webpage_url": "https://audio-ssl.itunes.apple.com/x.m4a"}},
+        )
+        self.assertEqual(bad_play.status, 400)
 
 
 if __name__ == "__main__":
