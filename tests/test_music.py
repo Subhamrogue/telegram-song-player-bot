@@ -571,6 +571,37 @@ class TestProductionAppAndConcurrency(unittest.IsolatedAsyncioTestCase):
                 _validate_audio_file(stub, 216)
             self.assertFalse(stub.exists())
 
+    async def test_no_previews_no_external_and_tight_duration_full_match(self) -> None:
+        from music_service import _infer_provider, enrich_track_dict
+
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = MusicService(Path(tmp))
+            butta_canon = [(make_track("meta_1", "Butta Bomma", "Armaan Malik & Thaman S", 198), 198)]
+            au_butta = TrackRecord(
+                track_id="au_bbMRb",
+                title="Butta Bomma",
+                artist="Telugu Lyrics",
+                album="",
+                duration=196,
+                webpage_url="https://api.audius.co/v1/tracks/bbMRb/stream?app_name=MusicByRelax",
+                thumbnail="",
+            )
+            ok_butta, _s, reason = svc._verify_full_candidate(au_butta, "Butta Bomma Armaan Malik", butta_canon)
+            self.assertTrue(ok_butta, reason)
+            meta_dict = enrich_track_dict(au_butta)
+            self.assertEqual(meta_dict["playback_type"], "full")
+            self.assertNotIn("external_url", meta_dict)
+            self.assertEqual(_infer_provider("https://hearthis.app/a/b/listen/", "ht_123"), "hearthis")
+            self.assertEqual(_infer_provider("https://archive.org/download/a/b.mp3", "ia_a"), "archive")
+
+        hdr_u = {"X-Telegram-Init-Data": build_signed_init_data(1001, username="alice")}
+        bad_play = await self.client.post(
+            "/api/me/play",
+            headers=hdr_u,
+            json={"track": {"track_id": "it_999", "title": "Old Preview", "artist": "X", "duration": 30, "webpage_url": "https://audio-ssl.itunes.apple.com/x.m4a"}},
+        )
+        self.assertEqual(bad_play.status, 400)
+
 
 if __name__ == "__main__":
     unittest.main()

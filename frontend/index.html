@@ -420,11 +420,6 @@
           <input id="search-input" type="text" placeholder="Search songs, artists, or URL..." />
           <button class="btn-pill primary" type="submit" style="padding:6px 13px">Search</button>
         </form>
-        <div class="chips" id="search-filter-chips">
-          <button type="button" class="chip glass active" data-sf="full">Full Songs</button>
-          <button type="button" class="chip glass" data-sf="previews">30s Previews</button>
-          <button type="button" class="chip glass" data-sf="external">External</button>
-        </div>
         <div class="sec-head" style="margin-top:8px"><h2>Quick &amp; Recent Searches</h2></div>
         <div id="recent-searches" class="chips"></div>
         <div id="search-skeleton" class="list" hidden><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>
@@ -453,7 +448,6 @@
           </div>
           <div style="display:flex;gap:6px;flex-shrink:0">
             <button id="player-retry-btn" type="button" class="btn-pill primary" style="padding:6px 10px;font-size:12px">Retry</button>
-            <button id="player-ext-btn" type="button" class="btn-pill glass" hidden style="padding:6px 10px;font-size:12px">Open Source</button>
           </div>
         </div>
 
@@ -743,7 +737,7 @@
         "<circle cx='200' cy='200' r='22' fill='#d2bbff'/></svg>"
       );
 
-      const APP_BUILD = "v4.0-staging";
+      const APP_BUILD = "v5.0-staging";
       const SILENT_WAV = "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
       const QUALITY_NAMES = { high: "Best Stream (M4A/MP3)", medium: "Standard (<=128 kbps)", low: "Data Saver (<=64 kbps)" };
       const audio = document.getElementById("audio");
@@ -764,9 +758,6 @@
         playlists: [],
         recentSearches: [],
         lastSearchResults: [],
-        lastPreviews: [],
-        lastExternal: [],
-        searchFilter: "full",
         activePlaylistId: null,
         pendingShareTrack: null,
         playSeq: 0,
@@ -825,14 +816,9 @@
       function showPlaybackError(msg, track = state.currentTrack) {
         const box = document.getElementById("player-error-box");
         const msgEl = document.getElementById("player-error-msg");
-        const extBtn = document.getElementById("player-ext-btn");
         if (box && msgEl) {
           msgEl.textContent = msg;
           box.hidden = false;
-          if (extBtn) {
-            const extUrl = track && (track.external_url || track.webpage_url);
-            extBtn.hidden = !(extUrl && extUrl.startsWith("http") && !extUrl.includes("audio-ssl.itunes.apple.com"));
-          }
         }
       }
 
@@ -934,8 +920,6 @@
         if (track.source_badge) {
           const b = document.createElement("span");
           b.className = "badge-inst";
-          if (track.playback_type === "preview") b.style.background = "rgba(192,132,252,0.22)";
-          if (track.playback_type === "external") { b.style.background = "rgba(251,191,36,0.20)"; b.style.color = "#fde68a"; }
           b.textContent = track.source_badge;
           strong.appendChild(b);
         }
@@ -1010,45 +994,25 @@
       function renderSearchResults() {
         const out = document.getElementById("search-results");
         out.innerHTML = "";
-        let items = state.lastSearchResults;
-        if (state.searchFilter === "previews") items = state.lastPreviews;
-        else if (state.searchFilter === "external") items = state.lastExternal;
+        const items = state.lastSearchResults;
 
         if (!items.length) {
-          if (state.searchFilter === "full") {
+          if (document.getElementById("search-input").value.trim()) {
             const box = document.createElement("div");
             box.className = "card glass";
             box.style.cssText = "text-align:center;color:var(--muted);display:flex;flex-direction:column;gap:10px;align-items:center";
-            box.innerHTML = `<strong style="color:var(--text)">Full song unavailable.</strong><span style="font-size:12px">No authorized full-length stream matched this exact recording.</span>`;
-            if (state.lastPreviews.length) {
-              const pbtn = document.createElement("button");
-              pbtn.type = "button"; pbtn.className = "btn-pill soft"; pbtn.textContent = "Browse 30s Official Previews (" + state.lastPreviews.length + ")";
-              pbtn.onclick = () => {
-                document.querySelectorAll("#search-filter-chips button").forEach(x => x.classList.toggle("active", x.dataset.sf === "previews"));
-                state.searchFilter = "previews";
-                renderSearchResults();
-              };
-              box.appendChild(pbtn);
-            }
+            box.innerHTML = `<strong style="color:var(--text)">Full song unavailable.</strong><span style="font-size:12px">No verified full-length stream matched this exact recording.</span>`;
             out.appendChild(box);
           } else {
-            out.innerHTML = `<div class="card glass" style="text-align:center;color:var(--muted)">No items in this category.</div>`;
+            out.innerHTML = `<div class="card glass" style="text-align:center;color:var(--muted)">Search any full-length song, artist, or link above.</div>`;
           }
           return;
         }
         items.forEach(t => {
           const box = document.createDocumentFragment();
           box.appendChild(iconBtn("send", "Send to chat", () => openSendSheet(t)));
-          if (t.playback_type === "full") {
-            box.appendChild(iconBtn("playlist_add", "Add to queue", () => addToQueue(t)));
-          }
+          box.appendChild(iconBtn("playlist_add", "Add to queue", () => addToQueue(t)));
           out.appendChild(makeTrackRow(t, box, () => {
-            if (t.playback_type === "external") {
-              const ext = t.external_url || t.webpage_url;
-              if (ext && tg && typeof tg.openLink === "function") tg.openLink(ext);
-              else if (ext) window.open(ext, "_blank", "noopener");
-              return;
-            }
             playTrack(t);
           }));
         });
@@ -1288,10 +1252,6 @@
           const data = await api("/api/me/search?q=" + encodeURIComponent(query));
           state.recentSearches = data.recent_searches || state.recentSearches;
           state.lastSearchResults = data.results || [];
-          state.lastPreviews = data.previews || [];
-          state.lastExternal = data.external || [];
-          state.searchFilter = "full";
-          document.querySelectorAll("#search-filter-chips button").forEach(x => x.classList.toggle("active", x.dataset.sf === "full"));
           renderAll();
           renderSearchResults();
         } catch (err) { showToast(err.message); }
@@ -1402,10 +1362,6 @@
         b.classList.add("active");
         ["favorites", "playlists", "history"].forEach(k => { document.getElementById("lib-" + k).hidden = k !== b.dataset.lib; });
       });
-      document.querySelectorAll("#search-filter-chips button").forEach(b => b.onclick = () => {
-        document.querySelectorAll("#search-filter-chips button").forEach(x => x.classList.remove("active"));
-        b.classList.add("active"); state.searchFilter = b.dataset.sf; renderSearchResults();
-      });
 
       document.getElementById("home-search-shortcut").onsubmit = (e) => {
         e.preventDefault();
@@ -1425,12 +1381,6 @@
       document.getElementById("player-retry-btn").onclick = () => {
         if (!state.currentTrack) return;
         playTrack(state.currentTrack);
-      };
-      document.getElementById("player-ext-btn").onclick = () => {
-        const extUrl = state.currentTrack && (state.currentTrack.external_url || state.currentTrack.webpage_url);
-        if (!extUrl) return;
-        if (tg && typeof tg.openLink === "function") tg.openLink(extUrl);
-        else window.open(extUrl, "_blank", "noopener");
       };
       const togglePlay = () => {
         haptic();

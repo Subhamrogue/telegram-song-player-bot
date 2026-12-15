@@ -544,15 +544,11 @@ def create_player_app(
             await db.log_event("error", user.user_id, f"search:{type(exc).__name__}")
             return web.json_response({"error": "Search failed. Please try again."}, status=502)
         results = list(bundle.get("results") or [])
-        previews = list(bundle.get("previews") or [])
-        external = list(bundle.get("external") or [])
-        for t in results + previews + external:
+        for t in results:
             await db.upsert_track(t)
         return web.json_response(
             {
                 "results": [enrich_track_dict(t) for t in results],
-                "previews": [enrich_track_dict(t) for t in previews],
-                "external": [enrich_track_dict(t) for t in external],
                 "full_count": len(results),
                 "recent_searches": await db.get_recent_searches(user.user_id),
             }
@@ -566,6 +562,8 @@ def create_player_app(
             track = _track_from_payload(body)
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
+        if track.track_id.startswith("it_") or track.track_id.startswith("meta_"):
+            return web.json_response({"error": "30-second previews have been disabled; full songs only."}, status=400)
         payload = await controller.play_track(
             user.user_id,
             track,
@@ -575,8 +573,7 @@ def create_player_app(
             is_owner=user.user_id in owner_ids,
         )
         meta = enrich_track_dict(track)
-        ev_type = "play_preview" if meta["playback_type"] == "preview" else "play_full"
-        await db.log_event(ev_type, user.user_id, f"{meta['provider']}:{track.track_id}")
+        await db.log_event("play_full", user.user_id, f"{meta['provider']}:{track.track_id}")
         music.record_diag(
             {
                 "stage": "api_play",
@@ -784,7 +781,6 @@ def create_player_app(
                     "error": err_msg,
                     "track_id": track_id,
                     "provider": meta["provider"],
-                    "external_url": meta["external_url"],
                 },
                 status=502,
             )
