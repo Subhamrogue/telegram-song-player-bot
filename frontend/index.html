@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>PulseWave — Telegram Music Player</title>
+  <title>Music by Relax — Telegram Music Player</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=Mulish:wght@700;800&family=Source+Code+Pro:wght@500;600&display=swap" rel="stylesheet" />
   <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@200..600,0..1&display=block" rel="stylesheet" />
@@ -44,7 +44,7 @@
       display: flex;
       justify-content: center;
       padding-top: var(--safe-top);
-      padding-bottom: calc(74px + var(--safe-bottom));
+      padding-bottom: calc(136px + var(--safe-bottom));
     }
     .shell {
       width: 100%;
@@ -114,11 +114,46 @@
       margin-bottom: 12px;
     }
     .card {
-      background: var(--surface);
+      background: rgba(19, 27, 46, 0.88);
+      backdrop-filter: blur(14px);
       border: 1px solid var(--border);
-      border-radius: 16px;
-      padding: 14px;
+      border-radius: 18px;
+      padding: 15px;
       margin-bottom: 12px;
+    }
+    html.light .card { background: rgba(255, 255, 255, 0.92); }
+    .mini-player {
+      position: fixed;
+      bottom: calc(60px + var(--safe-bottom));
+      left: 50%;
+      transform: translateX(-50%);
+      width: calc(100% - 20px);
+      max-width: 440px;
+      background: rgba(28, 38, 64, 0.94);
+      backdrop-filter: blur(16px);
+      border: 1px solid rgba(56, 189, 248, 0.28);
+      border-radius: 16px;
+      padding: 8px 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      z-index: 19;
+      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.35);
+    }
+    html.light .mini-player { background: rgba(255, 255, 255, 0.96); }
+    .mini-player .track-main { gap: 9px; }
+    .mini-player .thumb-sm { width: 38px; height: 38px; border-radius: 9px; }
+    .src-badge {
+      display: inline-block;
+      font-size: 10px;
+      font-weight: 700;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.14);
+      color: var(--accent);
+      margin-left: 5px;
+      vertical-align: middle;
     }
     .art-wrap {
       position: relative;
@@ -263,8 +298,17 @@
   <main class="shell content paused" id="app-shell">
     <header class="header">
       <div class="brand">
-        <span class="material-symbols-outlined" style="color: var(--accent)">graphic_eq</span>
-        <span>PulseWave</span>
+        <svg width="26" height="26" viewBox="0 0 26 26" fill="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="mbrLogo" x1="0" y1="0" x2="26" y2="26" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#38BDF8"/>
+              <stop offset="100%" stop-color="#8B5CF6"/>
+            </linearGradient>
+          </defs>
+          <rect width="26" height="26" rx="8" fill="url(#mbrLogo)"/>
+          <path d="M7 16V10M11 18V8M15 15V11M19 17V9" stroke="#0B1120" stroke-width="2.2" stroke-linecap="round"/>
+        </svg>
+        <span>Music by Relax</span>
       </div>
       <span class="pill">
         <span class="eq"><span></span><span></span><span></span></span>
@@ -435,6 +479,20 @@
     </section>
   </main>
 
+  <div id="mini-player" class="mini-player" hidden>
+    <div class="track-main" id="mini-open-player">
+      <img id="mini-art" class="thumb-sm" alt="" />
+      <div class="track-txt">
+        <strong id="mini-title">Music by Relax</strong>
+        <span id="mini-artist">Tap to open player</span>
+      </div>
+    </div>
+    <div class="row-actions">
+      <button id="mini-play-btn" class="mini-btn" title="Play / Pause"><span id="mini-play-icon" class="material-symbols-outlined">play_arrow</span></button>
+      <button id="mini-next-btn" class="mini-btn" title="Next"><span class="material-symbols-outlined">skip_next</span></button>
+    </div>
+  </div>
+
   <nav class="nav">
     <button data-tab="home" class="active"><span class="material-symbols-outlined">home</span>Home</button>
     <button data-tab="search"><span class="material-symbols-outlined">search</span>Search</button>
@@ -485,6 +543,8 @@
         activeAbort: null,
         isSeeking: false,
         retryCount: 0,
+        autoSkipCount: 0,
+        activeTab: "home",
         lastSavedPos: 0,
       };
 
@@ -518,12 +578,15 @@
       }
 
       function switchTab(tabName) {
+        state.activeTab = tabName;
         ["home", "search", "player", "library", "settings"].forEach(name => {
           document.getElementById("tab-" + name).hidden = name !== tabName;
         });
         document.querySelectorAll(".nav button").forEach(btn => {
           btn.classList.toggle("active", btn.dataset.tab === tabName);
         });
+        const mp = document.getElementById("mini-player");
+        if (mp) mp.hidden = !state.currentTrack || tabName === "player";
       }
 
       function applyTheme(theme) {
@@ -550,7 +613,7 @@
           navigator.mediaSession.metadata = new MediaMetadata({
             title: track.title,
             artist: track.artist,
-            album: track.album || "PulseWave",
+            album: track.album || "Music by Relax",
             artwork: track.thumbnail ? [{ src: track.thumbnail, sizes: "512x512", type: "image/jpeg" }] : [],
           });
           navigator.mediaSession.setActionHandler("play", () => audio.play().catch(() => {}));
@@ -577,7 +640,14 @@
         const strong = document.createElement("strong");
         strong.textContent = track.title;
         const span = document.createElement("span");
+        const isCloud = (track.webpage_url || "").includes("soundcloud.com");
         span.textContent = track.artist + (track.duration ? " • " + fmt(track.duration) : "");
+        if (isCloud) {
+          const badge = document.createElement("span");
+          badge.className = "src-badge";
+          badge.textContent = "Instant";
+          span.appendChild(badge);
+        }
         txt.appendChild(strong);
         txt.appendChild(span);
         main.appendChild(img);
@@ -627,8 +697,13 @@
           document.getElementById("continue-title").textContent = t.title;
           document.getElementById("continue-artist").textContent = t.artist;
           document.getElementById("continue-img").src = t.thumbnail || FALLBACK_ART;
+          document.getElementById("mini-title").textContent = t.title;
+          document.getElementById("mini-artist").textContent = t.artist;
+          document.getElementById("mini-art").src = t.thumbnail || FALLBACK_ART;
+          document.getElementById("mini-player").hidden = state.activeTab === "player";
         } else {
           document.getElementById("continue-card").hidden = true;
+          document.getElementById("mini-player").hidden = true;
         }
 
         // Queue
@@ -780,7 +855,10 @@
           const data = await api("/api/me/home");
           const artistsEl = document.getElementById("home-artists");
           artistsEl.innerHTML = "";
-          (data.suggested_artists || []).forEach(a => {
+          const discoverChips = (data.suggested_artists && data.suggested_artists.length)
+            ? data.suggested_artists
+            : ["Arijit Singh", "Chill Lo-Fi", "Bollywood Hits", "Punjabi Relax", "Atif Aslam", "90s Classics"];
+          discoverChips.forEach(a => {
             const c = document.createElement("button");
             c.className = "chip";
             c.textContent = a;
@@ -789,9 +867,14 @@
           });
           const recsEl = document.getElementById("home-recs");
           recsEl.innerHTML = "";
-          (data.recommendations || []).forEach(t => {
-            recsEl.appendChild(makeTrackRow(t, iconBtn("playlist_add", "Queue", () => addToQueue(t)), () => playTrack(t)));
-          });
+          const recs = data.recommendations || [];
+          if (!recs.length) {
+            recsEl.innerHTML = `<div class="card" style="text-align:center;color:var(--muted);font-size:13px">Tap any mood chip above or open Search to start your Music by Relax radio mix.</div>`;
+          } else {
+            recs.forEach(t => {
+              recsEl.appendChild(makeTrackRow(t, iconBtn("playlist_add", "Queue", () => addToQueue(t)), () => playTrack(t)));
+            });
+          }
         } catch (_) {}
       }
 
@@ -834,10 +917,12 @@
 
       function playTrack(track) {
         haptic();
+        state.autoSkipCount = 0;
         guardedPlaybackRequest((signal) => api("/api/me/play", { method: "POST", body: { track }, signal }));
       }
       function playNext() {
         haptic();
+        state.autoSkipCount = 0;
         guardedPlaybackRequest((signal) => api("/api/me/next", { method: "POST", signal }));
       }
       function playPrevious() {
@@ -905,6 +990,14 @@
         if (audio.paused) audio.play().catch(() => {});
         else audio.pause();
       };
+      document.getElementById("mini-open-player").onclick = () => switchTab("player");
+      document.getElementById("mini-play-btn").onclick = () => {
+        haptic();
+        if (!state.currentTrack) return;
+        if (audio.paused) audio.play().catch(() => {});
+        else audio.pause();
+      };
+      document.getElementById("mini-next-btn").onclick = playNext;
       document.getElementById("next-btn").onclick = playNext;
       document.getElementById("prev-btn").onclick = playPrevious;
       document.getElementById("seek-back-btn").onclick = () => { audio.currentTime = Math.max(0, audio.currentTime - 10); };
@@ -1020,11 +1113,16 @@
       audio.addEventListener("play", () => {
         shell.classList.remove("paused");
         document.getElementById("play-icon").textContent = "pause";
+        document.getElementById("mini-play-icon").textContent = "pause";
         headerStatus.textContent = "Playing";
+      });
+      audio.addEventListener("playing", () => {
+        state.autoSkipCount = 0;
       });
       audio.addEventListener("pause", () => {
         shell.classList.add("paused");
         document.getElementById("play-icon").textContent = "play_arrow";
+        document.getElementById("mini-play-icon").textContent = "play_arrow";
         headerStatus.textContent = state.currentTrack ? "Paused" : "Ready";
         if (state.currentTrack) {
           api("/api/me/progress", { method: "POST", body: { position_sec: audio.currentTime, is_playing: false } }).catch(() => {});
@@ -1060,8 +1158,14 @@
             }
           } catch (_) {}
         }
-        showToast("Track unavailable — skipping");
-        if (state.queue.length > 0) playNext();
+        if (state.queue.length > 0 && state.autoSkipCount < 2) {
+          state.autoSkipCount += 1;
+          showToast("Track unavailable — trying next song");
+          guardedPlaybackRequest((signal) => api("/api/me/next", { method: "POST", signal }));
+          return;
+        }
+        headerStatus.textContent = "Unavailable";
+        showToast("Track unavailable — try another Search result");
       });
 
       bootstrap();

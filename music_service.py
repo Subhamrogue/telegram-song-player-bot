@@ -33,6 +33,28 @@ NOISE_KEYWORDS = (
     "8d audio",
 )
 
+LABEL_CHANNELS = (
+    "zee music",
+    "t-series",
+    "sony music",
+    "yrf",
+    "tips official",
+    "tips music",
+    "saregama",
+    "speed records",
+    "desi music",
+    "7clouds",
+    "romance rewind",
+    "love & lyrics",
+    "musiclife",
+    "kollabz",
+    "unknown artist",
+    "vevo",
+    "topic",
+)
+
+MODIFIER_WORDS = ("slowed", "reverb", "8d", "lofi", "nightcore", "remix", "cover", "mashup", "sped up", "instrumental")
+
 QUALITY_FORMATS = {
     "high": "bestaudio[ext=m4a]/bestaudio/best",
     "medium": "bestaudio[abr<=128][ext=m4a]/bestaudio[abr<=128]/bestaudio[ext=m4a]/bestaudio",
@@ -54,6 +76,50 @@ def _normalize_title(title: str) -> str:
     cleaned = re.sub(r"\([^)]*\)|\[[^\]]*\]", "", title.lower())
     cleaned = re.sub(r"\b(official|video|audio|lyrics?|full\s*song|hd|4k)\b", "", cleaned)
     return re.sub(r"[^a-z0-9]+", " ", cleaned).strip()
+
+
+def extract_clean_song_queries(title: str, artist: str = "") -> list[str]:
+    """Extract progressive short queries from noisy YouTube titles for fallback search."""
+    parts = [p.strip() for p in re.split(r"[|:\-–—•]", title) if p.strip()]
+    generic_heads = {"full audio", "full song", "official", "official video", "official audio", "lyric", "lyrics", "song"}
+    head = parts[0] if parts else title
+    if head.lower() in generic_heads and len(parts) > 1:
+        head = parts[1]
+
+    head = re.sub(r"\([^)]*\)|\[[^\]]*\]", "", head)
+    head = re.sub(r"\b(?:ft\.?|feat\.?)\b.*$", "", head, flags=re.I)
+    head = re.sub(
+        r"\b(official|video|audio|lyrics?|full\s*song|hd|4k|8k|mv|new\s*hindi\s*song|hindi\s*song|punjabi\s*song|latest|song|20\d\d)\b",
+        "",
+        head,
+        flags=re.I,
+    )
+    head = re.sub(r"[^a-zA-Z0-9\s]+", " ", head)
+    head = re.sub(r"\s+", " ", head).strip()
+
+    clean_artist = re.sub(r"[^a-zA-Z0-9\s]+", " ", artist or "").strip()
+    artist_lower = clean_artist.lower()
+    use_artist = bool(clean_artist) and not any(lbl in artist_lower for lbl in LABEL_CHANNELS)
+
+    queries: list[str] = []
+    seen: set[str] = set()
+
+    def _push(q: str) -> None:
+        q = re.sub(r"\s+", " ", q).strip()
+        if q and q.lower() not in seen:
+            seen.add(q.lower())
+            queries.append(q)
+
+    if head and use_artist and clean_artist.lower() not in head.lower():
+        _push(f"{head} {clean_artist}")
+    if head:
+        _push(head)
+    words = head.split()
+    if len(words) > 3:
+        _push(" ".join(words[:3]))
+    if not queries and title.strip():
+        _push(title.strip()[:48])
+    return queries
 
 
 def extract_youtube_id(url: str) -> str | None:
@@ -133,16 +199,24 @@ class _QuietYdlLogger:
         pass
 
 
-def _base_ydl_opts() -> dict[str, Any]:
+def _has_yt_cookies() -> bool:
+    return bool(_resolve_cookies_path())
+
+
+def _base_ydl_opts(use_yt_alt_clients: bool = False) -> dict[str, Any]:
     opts: dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
         "logger": _QuietYdlLogger(),
         "socket_timeout": 15,
+        "retries": 2,
+        "fragment_retries": 2,
     }
     cookie_path = _resolve_cookies_path()
     if cookie_path:
         opts["cookiefile"] = cookie_path
+    elif use_yt_alt_clients:
+        opts["extractor_args"] = {"youtube": {"player_client": ["tv_embedded", "android_vr"]}}
     return opts
 
 
@@ -197,33 +271,66 @@ class MusicService:
             "skip_download": True,
         }
         if _is_url(query):
-            targets = [query]
-        else:
-            targets = [f"ytsearch{limit}:{query}", f"scsearch{limit}:{query}"]
-
-        data = None
-        for target in targets:
             try:
                 with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                    data = ydl.extract_info(target, download=False)
-                if data and (data.get("entries") or _is_url(query)):
-                    break
+                    data = ydl.extract_info(query, download=False)
             except Exception:
                 data = None
-        if not data:
-            return []
-        entries = data.get("entries") if "entries" in data else [data]
-        results: list[TrackRecord] = []
+            if not data:
+                return []
+            entries = data.get("entries") if "entries" in data else [data]
+            out: list[TrackRecord] = []
+            seen: set[str] = set()
+            for entry in entries or []:
+                if not entry:
+                    continue
+                t = _to_track(entry)
+                if t.webpage_url and t.track_id not in seen:
+                    seen.add(t.track_id)
+                    out.append(t)
+            return out[:limit]
+
+        q_low = query.lower()
+        sc_tracks: list[TrackRecord] = []
+        yt_tracks: list[TrackRecord] = []
+
+        # Search both SoundCloud and YouTube; skip 30s Go+ SoundCloud previews.
+        for source_prefix, bucket in ((f"scsearch{limit}:{query}", sc_tracks), (f"ytsearch{limit}:{query}", yt_tracks)):
+            try:
+                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                    data = ydl.extract_info(source_prefix, download=False)
+                for entry in (data or {}).get("entries") or []:
+                    if not entry:
+                        continue
+                    t = _to_track(entry)
+                    if not t.webpage_url:
+                        continue
+                    if "soundcloud.com" in t.webpage_url.lower() and t.duration and t.duration < 45:
+                        continue
+                    bucket.append(t)
+            except Exception:
+                pass
+
+        # Demote unsolicited remix/slowed SoundCloud uploads behind clean originals.
+        sc_tracks.sort(
+            key=lambda t: sum(1 for w in MODIFIER_WORDS if w in t.title.lower() and w not in q_low)
+        )
+
+        # Without YouTube cookies (e.g. cloud servers), prioritize directly playable SoundCloud tracks
+        # while interleaving YouTube results so both reliability and breadth are preserved.
+        primary, secondary = (yt_tracks, sc_tracks) if _has_yt_cookies() else (sc_tracks, yt_tracks)
+        merged: list[TrackRecord] = []
         seen_ids: set[str] = set()
-        for entry in entries or []:
-            if not entry:
-                continue
-            track = _to_track(entry)
-            if not track.webpage_url or track.track_id in seen_ids:
-                continue
-            seen_ids.add(track.track_id)
-            results.append(track)
-        return results[:limit]
+        for idx in range(max(len(primary), len(secondary))):
+            for bucket in (primary, secondary):
+                if idx < len(bucket):
+                    t = bucket[idx]
+                    if t.track_id not in seen_ids:
+                        seen_ids.add(t.track_id)
+                        merged.append(t)
+                        if len(merged) >= limit:
+                            return merged
+        return merged[:limit]
 
     async def resolve_stream_url(self, track: TrackRecord, quality: str = "high") -> str:
         """Resolve and cache a direct audio stream URL with automatic expiry parsing."""
@@ -290,42 +397,72 @@ class MusicService:
                 return entry
         return None
 
-    def _pick_soundcloud_match(self, track: TrackRecord) -> str | None:
-        clean_title = _normalize_title(track.title)
-        artist = track.artist if track.artist != "Unknown Artist" else ""
-        query = f"scsearch5:{clean_title} {artist}".strip()
+    def _pick_soundcloud_candidates(self, track: TrackRecord, max_results: int = 2) -> list[str]:
+        queries = extract_clean_song_queries(track.title, track.artist)
         opts = {
             **_base_ydl_opts(),
             "extract_flat": True,
             "skip_download": True,
         }
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            data = ydl.extract_info(query, download=False)
-        entries = [e for e in ((data or {}).get("entries") or []) if e and (e.get("webpage_url") or e.get("url"))]
-        if not entries:
-            return None
-
         seed_lower = track.title.lower()
-        mod_words = ("slowed", "reverb", "8d", "lofi", "nightcore", "remix", "cover", "mashup", "sped up")
-        best_url: str | None = None
-        best_score = -999.0
-        for e in entries:
-            dur = int(e.get("duration") or 0)
-            if dur and (dur < 45 or dur > self.max_duration_sec):
+        artist = track.artist if track.artist != "Unknown Artist" else ""
+        scored: list[tuple[float, str]] = []
+        seen_urls: set[str] = set()
+
+        for q_idx, q in enumerate(queries):
+            core_words = {w for w in q.lower().split() if len(w) >= 3}
+            try:
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    data = ydl.extract_info(f"scsearch6:{q}", download=False)
+            except Exception:
                 continue
-            cand_title = str(e.get("title") or "").lower()
-            score = 0.0
-            if clean_title and clean_title in _normalize_title(cand_title):
-                score += 3.0
-            for w in mod_words:
-                if w in cand_title and w not in seed_lower:
-                    score -= 2.5
-            if artist and artist.lower() in cand_title:
-                score += 1.5
-            if score > best_score:
-                best_score = score
-                best_url = str(e.get("webpage_url") or e.get("url"))
-        return best_url
+            entries = [e for e in ((data or {}).get("entries") or []) if e and (e.get("webpage_url") or e.get("url"))]
+            for e in entries:
+                url = str(e.get("webpage_url") or e.get("url"))
+                if url in seen_urls:
+                    continue
+                dur = int(e.get("duration") or 0)
+                if dur and (dur < 45 or dur > self.max_duration_sec):
+                    continue
+                cand_title = str(e.get("title") or "").lower()
+                cand_artist = str(e.get("uploader") or e.get("artist") or "").lower()
+                hay = f"{cand_title} {cand_artist}"
+                if core_words and not any(w in hay for w in core_words):
+                    continue
+                seen_urls.add(url)
+                overlap = sum(1 for w in core_words if w in hay)
+                score = (overlap / max(1, len(core_words))) * 4.0 - q_idx * 0.4
+                for w in MODIFIER_WORDS:
+                    if w in cand_title and w not in seed_lower:
+                        score -= 2.5
+                if artist and not any(lbl in artist.lower() for lbl in LABEL_CHANNELS) and artist.lower() in hay:
+                    score += 1.5
+                scored.append((score, url))
+            if len(scored) >= max_results and q_idx == 0:
+                break
+
+        scored.sort(key=lambda pair: pair[0], reverse=True)
+        return [u for _, u in scored[:max_results]]
+
+    def _pick_soundcloud_match(self, track: TrackRecord) -> str | None:
+        cands = self._pick_soundcloud_candidates(track, max_results=1)
+        return cands[0] if cands else None
+
+    def _try_ytdlp_download(self, url: str, quality: str, track_id: str, *, use_yt_alt_clients: bool = False) -> Path | None:
+        dl_opts = {
+            **_base_ydl_opts(use_yt_alt_clients=use_yt_alt_clients),
+            "noplaylist": True,
+            "format": QUALITY_FORMATS.get(quality, QUALITY_FORMATS["high"]),
+            "outtmpl": str(self.download_dir / f"{track_id}_{quality}.%(ext)s"),
+            "max_filesize": 48 * 1024 * 1024,
+        }
+        with yt_dlp.YoutubeDL(dl_opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+            if info:
+                path = Path(ydl.prepare_filename(info))
+                if path.exists():
+                    return path
+        return None
 
     def _sync_download(self, track: TrackRecord, quality: str) -> Path:
         self.api_calls += 1
@@ -333,34 +470,34 @@ class MusicService:
         if track.duration and track.duration > self.max_duration_sec:
             raise ValueError(f"Track '{track.title}' exceeds max duration ({self.max_duration_sec}s).")
 
-        dl_opts = {
-            **_base_ydl_opts(),
-            "noplaylist": True,
-            "format": QUALITY_FORMATS.get(quality, QUALITY_FORMATS["high"]),
-            "outtmpl": str(self.download_dir / f"{track.track_id}_{quality}.%(ext)s"),
-            "max_filesize": 48 * 1024 * 1024,
-        }
-
         primary_err: Exception | None = None
+        is_yt = bool(extract_youtube_id(track.webpage_url) or "youtube.com" in track.webpage_url.lower() or "youtu.be" in track.webpage_url.lower())
+
         try:
-            with yt_dlp.YoutubeDL(dl_opts) as ydl:
-                info = ydl.extract_info(track.webpage_url, download=True)
-                if info:
-                    path = Path(ydl.prepare_filename(info))
-                    if path.exists():
-                        return path
+            path = self._try_ytdlp_download(track.webpage_url, quality, track.track_id)
+            if path:
+                return path
         except Exception as exc:
             primary_err = exc
 
-        # Fallback to SoundCloud when YouTube blocks cloud datacenter IPs without cookies.
-        fallback_url = self._pick_soundcloud_match(track)
-        if fallback_url:
-            with yt_dlp.YoutubeDL(dl_opts) as ydl:
-                info = ydl.extract_info(fallback_url, download=True)
-                if info:
-                    path = Path(ydl.prepare_filename(info))
-                    if path.exists():
+        # Tier 2: Retry YouTube with alternative player clients if no cookies configured.
+        if is_yt and not _has_yt_cookies():
+            try:
+                path = self._try_ytdlp_download(track.webpage_url, quality, track.track_id, use_yt_alt_clients=True)
+                if path:
+                    return path
+            except Exception as exc:
+                primary_err = primary_err or exc
+
+        # Tier 3: Clean short-query SoundCloud fallback (handles noisy Bollywood/YouTube titles).
+        if "soundcloud.com" not in track.webpage_url.lower():
+            for sc_url in self._pick_soundcloud_candidates(track, max_results=2):
+                try:
+                    path = self._try_ytdlp_download(sc_url, quality, track.track_id)
+                    if path:
                         return path
+                except Exception:
+                    continue
 
         if primary_err:
             raise primary_err
@@ -426,6 +563,21 @@ class MusicService:
             "skip_download": True,
             "playlistend": 22,
         }
+
+        if not _has_yt_cookies():
+            clean_queries = extract_clean_song_queries(seed_track.title, seed_track.artist)
+            sc_q = clean_queries[0] if clean_queries else seed_track.title
+            self.api_calls += 1
+            try:
+                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                    sdata = ydl.extract_info(f"scsearch12:{sc_q}", download=False)
+                for entry in (sdata or {}).get("entries") or []:
+                    if entry:
+                        t = _to_track(entry)
+                        if t.webpage_url and not (t.duration and t.duration < 45):
+                            collected.append(t)
+            except Exception:
+                pass
 
         if vid:
             self.api_calls += 1

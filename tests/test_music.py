@@ -156,7 +156,7 @@ class TestRecommendationAndCache(unittest.TestCase):
             def _extract(target: str, download: bool = False):
                 if "youtube.com" in target:
                     raise RuntimeError("Sign in to confirm you're not a bot")
-                if target.startswith("scsearch5:"):
+                if target.startswith("scsearch"):
                     return {
                         "entries": [
                             {"title": "Tum Hi Ho (Slowed + Reverb)", "duration": 310, "webpage_url": "https://soundcloud.com/a/slow"},
@@ -172,6 +172,43 @@ class TestRecommendationAndCache(unittest.TestCase):
 
             result = svc._sync_download(trk, "high")
             self.assertEqual(result, fallback_file)
+
+    @patch("music_service.yt_dlp.YoutubeDL")
+    def test_clean_song_queries_and_merged_search(self, mock_ydl_cls) -> None:
+        from music_service import extract_clean_song_queries
+
+        qs = extract_clean_song_queries(
+            "Apna Bana Le - Full Audio | Bhediya | Varun Dhawan",
+            "Zee Music Company",
+        )
+        self.assertEqual(qs[0], "Apna Bana Le")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = MusicService(Path(tmp))
+            ydl = mock_ydl_cls.return_value.__enter__.return_value
+
+            def _extract(target: str, download: bool = False):
+                if target.startswith("scsearch"):
+                    return {
+                        "entries": [
+                            {"title": "Preview Clip", "duration": 30, "webpage_url": "https://soundcloud.com/a/prev"},
+                            {"title": "Apna Bana Le", "duration": 240, "webpage_url": "https://soundcloud.com/a/full"},
+                        ]
+                    }
+                if target.startswith("ytsearch"):
+                    return {
+                        "entries": [
+                            {"title": "Apna Bana Le YT", "duration": 250, "webpage_url": "https://youtube.com/watch?v=abcdefghijk"},
+                        ]
+                    }
+                return None
+
+            ydl.extract_info.side_effect = _extract
+            results = svc._sync_search("Apna Bana Le", 5)
+            urls = [r.webpage_url for r in results]
+            self.assertNotIn("https://soundcloud.com/a/prev", urls)
+            self.assertIn("https://soundcloud.com/a/full", urls)
+            self.assertEqual(urls[0], "https://soundcloud.com/a/full")
 
 
 class TestProductionAppAndConcurrency(unittest.IsolatedAsyncioTestCase):

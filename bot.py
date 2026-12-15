@@ -199,12 +199,12 @@ async def cmd_start(message: Message, bot: Bot) -> None:
     ann = await DB.get_setting("announcement", "")
     ann_line = f"\nNotice: {ann}\n" if ann else ""
     await message.answer(
-        f"Welcome to PulseWave Music Bot!{ann_line}\n"
+        f"Welcome to Music by Relax!{ann_line}\n"
         "Search or play any song — I'll build an automatic radio queue of related songs inside the Mini App.\n\n"
         "Commands:\n"
         "/play <song> — Play a song (or just type a song name)\n"
         "/search <song> — Pick from top search results\n"
-        "/player — Open the Mini App music player\n"
+        "/player — Open the Music by Relax Mini App player\n"
         "/favorites — View liked songs\n"
         "/history — View recently played songs\n"
         "/settings — Theme, autoplay & quality settings\n"
@@ -225,7 +225,7 @@ async def cmd_player(message: Message, bot: Bot) -> None:
             "Mini App button requires an HTTPS deployment URL. Set PLAYER_BASE_URL to your HTTPS domain."
         )
         return
-    await message.answer("Launch the PulseWave Music Player:", reply_markup=InlineKeyboardMarkup(inline_keyboard=[btn]))
+    await message.answer("Launch Music by Relax Player:", reply_markup=InlineKeyboardMarkup(inline_keyboard=[btn]))
 
 
 async def _play_query(message: Message, query: str, bot: Bot) -> None:
@@ -550,7 +550,7 @@ async def _configure_bot_ui(bot: Bot) -> None:
         BotCommand(command="start", description="Open welcome & player menu"),
         BotCommand(command="play", description="Play a song or radio mix"),
         BotCommand(command="search", description="Search top songs"),
-        BotCommand(command="player", description="Launch PulseWave Mini App"),
+        BotCommand(command="player", description="Launch Music by Relax Mini App"),
         BotCommand(command="favorites", description="View liked songs"),
         BotCommand(command="history", description="View listening history"),
         BotCommand(command="settings", description="Playback preferences"),

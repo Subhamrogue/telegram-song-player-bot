@@ -3,22 +3,24 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>PulseWave — Owner Dashboard</title>
+  <title>Music by Relax — Owner Dashboard</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=Mulish:wght@700;800&display=swap" rel="stylesheet" />
   <style>
-    body { margin: 0; font-family: system-ui, sans-serif; background: #0b1120; color: #e6ecff; padding: 16px; display: flex; justify-content: center; }
+    body { margin: 0; font-family: "Instrument Sans", system-ui, sans-serif; background: radial-gradient(circle at 20% 10%, rgba(56,189,248,.12), transparent 40%), #0b1120; color: #e6ecff; padding: 16px; display: flex; justify-content: center; }
     .wrap { width: 100%; max-width: 720px; }
-    .top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
+    .top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; gap: 10px; }
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-bottom: 14px; }
-    .stat { background: #131b2e; border: 1px solid rgba(148,163,184,0.2); border-radius: 12px; padding: 12px; }
+    .stat { background: rgba(19,27,46,0.9); backdrop-filter: blur(12px); border: 1px solid rgba(148,163,184,0.2); border-radius: 14px; padding: 14px; }
     .stat span { display: block; font-size: 12px; color: #9aa7c7; }
-    .stat strong { font-size: 22px; color: #38bdf8; }
-    .card { background: #131b2e; border: 1px solid rgba(148,163,184,0.2); border-radius: 12px; padding: 14px; margin-bottom: 12px; }
+    .stat strong { font-family: "Mulish", sans-serif; font-size: 22px; color: #38bdf8; }
+    .card { background: rgba(19,27,46,0.9); backdrop-filter: blur(12px); border: 1px solid rgba(148,163,184,0.2); border-radius: 16px; padding: 14px; margin-bottom: 12px; }
+    h1, h2 { font-family: "Mulish", sans-serif; }
     h2 { font-size: 15px; margin: 0 0 10px; }
     .row { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid rgba(148,163,184,0.12); font-size: 13px; }
     .row:last-child { border-bottom: 0; }
-    input { background: #1c2640; color: #e6ecff; border: 1px solid rgba(148,163,184,0.25); border-radius: 8px; padding: 7px 10px; }
-    button, a.btn { background: #38bdf8; color: #08101e; border: 0; border-radius: 8px; padding: 7px 12px; font-weight: 700; cursor: pointer; text-decoration: none; font-size: 12px; }
+    input { background: #1c2640; color: #e6ecff; border: 1px solid rgba(148,163,184,0.25); border-radius: 10px; padding: 7px 10px; }
+    button, a.btn { background: linear-gradient(135deg, #38bdf8, #8b5cf6); color: #08101e; border: 0; border-radius: 10px; padding: 8px 13px; font-weight: 700; cursor: pointer; text-decoration: none; font-size: 12px; }
     button.danger { background: #fb7185; }
     [hidden] { display: none !important; }
   </style>
@@ -26,7 +28,10 @@
 <body>
   <div class="wrap">
     <div class="top">
-      <h1 style="margin:0;font-size:20px">Owner Dashboard</h1>
+      <div>
+        <div style="font-size:11px;font-weight:700;color:#38bdf8;letter-spacing:.06em;text-transform:uppercase">Music by Relax</div>
+        <h1 style="margin:2px 0 0;font-size:20px">Owner Dashboard</h1>
+      </div>
       <a href="/app" class="btn">Back to Player</a>
     </div>
     <div id="err" class="card" hidden style="color:#fb7185"></div>
