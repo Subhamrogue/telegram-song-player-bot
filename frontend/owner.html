@@ -481,8 +481,11 @@
         ).join("") || "No broadcasts sent yet.";
 
         const tel = d.telemetry || {};
+        const dbCap = tel.db_quota_mb ? ` / ${tel.db_quota_mb} MB free` : " (ephemeral)";
         document.getElementById("server-stats").innerHTML = [
           ["Bot Uptime", Math.floor((d.uptime_sec || 0) / 60) + " min"],
+          ["Database Engine", `${tel.db_engine || "SQLite"} (${tel.db_persistent ? "Persistent" : "Ephemeral"})`],
+          ["Database Storage", `${tel.db_size_mb ?? 0} MB${dbCap}`],
           ["Process RSS Memory", tel.memory_rss || "Unavailable"],
           ["Audio Cache Storage", `${d.cache.size_mb} MB / 250 MB (${d.cache.files} files)`],
           ["Metadata API Calls / Cache Hits", `${d.cache.api_calls} / ${d.cache.cache_hits}`],

@@ -1234,9 +1234,19 @@
         } catch (err) { showToast(err.message); }
       };
       document.getElementById("send-inline-picker-btn").onclick = () => {
-        if (!state.pendingShareTrack || !(tg && tg.switchInlineQuery)) return;
+        if (!state.pendingShareTrack) return;
         document.getElementById("send-sheet").hidden = true;
-        tg.switchInlineQuery(state.pendingShareTrack.title, ["users", "groups", "channels"]);
+        if (!(tg && typeof tg.switchInlineQuery === "function")) {
+          showToast("Chat picker works inside the Telegram app.");
+          return;
+        }
+        // Opening Telegram's native chat picker never confirms delivery — if canceled, nothing is sent.
+        showToast("Opening Telegram chat picker...");
+        try {
+          tg.switchInlineQuery(state.pendingShareTrack.title, ["users", "groups", "channels"]);
+        } catch (err) {
+          showToast("Could not open chat picker.");
+        }
       };
 
       document.getElementById("liked-hero-card").onclick = () => { if (state.favorites.length) playTrack(state.favorites[0]); };

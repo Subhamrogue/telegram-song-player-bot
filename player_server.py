@@ -693,11 +693,16 @@ def create_player_app(
         metrics["cache"] = music.cache_stats()
         metrics["rate_limit_blocked"] = limiter.total_blocked
         metrics["uptime_sec"] = int(time.monotonic() - start_monotonic)
+        db_info = metrics.get("database") or {}
         metrics["telemetry"] = {
             "memory_rss": _read_process_memory_mb(),
             "hosting_tier": "Render Free Web Service (512 MB RAM)",
             "bandwidth_quota": "Unavailable (not exposed by Render runtime)",
-            "operating_cost": "$0.00 / mo (Render Free)",
+            "operating_cost": "$0.00 / mo (Render Free + Supabase Free)",
+            "db_engine": db_info.get("engine", "SQLite WAL"),
+            "db_persistent": bool(db_info.get("persistent", False)),
+            "db_size_mb": db_info.get("size_mb", 0.0),
+            "db_quota_mb": db_info.get("quota_mb"),
         }
         return web.json_response(metrics)
 

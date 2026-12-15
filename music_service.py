@@ -178,7 +178,7 @@ def _resolve_cookies_path() -> str | None:
         return cookies
     b64 = os.getenv("YTDLP_COOKIES_B64", "").strip()
     if b64:
-        target = Path(tempfile.gettempdir()) / "pulsewave_yt_cookies.txt"
+        target = Path(tempfile.gettempdir()) / "music_by_relax_yt_cookies.txt"
         if not target.exists():
             try:
                 target.write_bytes(base64.b64decode(b64))

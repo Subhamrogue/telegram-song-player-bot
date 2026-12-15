@@ -14,6 +14,7 @@ from aiogram.filters import Command, CommandObject
 from aiogram.types import (
     BotCommand,
     CallbackQuery,
+    ChosenInlineResult,
     FSInputFile,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -66,6 +67,8 @@ def _derive_webhook_secret(bot_token: str) -> str:
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 DOWNLOAD_DIR = Path(os.getenv("DOWNLOAD_DIR", "downloads"))
 DB_PATH = Path(os.getenv("DB_PATH", "music_bot.db"))
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
+DB_SCHEMA = os.getenv("DB_SCHEMA", "public").strip() or "public"
 MAX_DURATION_SEC = int(os.getenv("MAX_DURATION_SEC", "600"))
 MAX_CACHE_MB = int(os.getenv("MAX_CACHE_MB", "250"))
 PLAYER_PORT = int(os.getenv("PORT") or os.getenv("PLAYER_PORT", "8080"))
@@ -74,7 +77,7 @@ PLAYER_BASE_URL = _resolve_player_base_url(PLAYER_PORT)
 OWNER_IDS = _parse_owner_ids()
 STREAM_SECRET = os.getenv("STREAM_SECRET", "").strip()
 
-DB = MusicDatabase(DB_PATH)
+DB = MusicDatabase(DATABASE_URL or DB_PATH, db_schema=DB_SCHEMA)
 MUSIC = MusicService(
     download_dir=DOWNLOAD_DIR,
     max_duration_sec=MAX_DURATION_SEC,
@@ -184,11 +187,20 @@ async def _ensure_allowed(message: Message) -> int | None:
 
 
 @router.message(Command("start", "help"))
-async def cmd_start(message: Message, bot: Bot) -> None:
+async def cmd_start(message: Message, command: CommandObject, bot: Bot) -> None:
     uid = await _ensure_allowed(message)
     if uid is None:
         return
     me = await bot.me()
+    args = (command.args or "").strip()
+    if args.startswith("play_"):
+        tid = args[5:].strip()
+        trk = await DB.get_track(tid)
+        if trk:
+            st = await CONTROLLER.play_track(uid, trk, seed_query=trk.title, reset_recommendations=True)
+            txt, mk = _player_card(trk, len(st["session"]["queue"]), message.chat.type, me.username or "")
+            await message.answer(txt, reply_markup=mk)
+            return
     rows: list[list[InlineKeyboardButton]] = []
     open_btn = _open_player_button(message.chat.type, me.username or "")
     if open_btn:
@@ -492,12 +504,11 @@ async def handle_inline_share(inline_query: InlineQuery, bot: Bot) -> None:
 
     articles: list[InlineQueryResultArticle] = []
     for t in tracks:
+        share_url = f"https://t.me/{bot_user}?start=play_{t.track_id}" if bot_user else ""
         kb = InlineKeyboardMarkup(
-            inline_keyboard=[
-                [InlineKeyboardButton(text="Listen in Music by Relax", url=f"https://t.me/{bot_user}?start=player")]
-                if bot_user
-                else []
-            ]
+            inline_keyboard=[[InlineKeyboardButton(text="Listen in Music by Relax", url=share_url)]]
+            if share_url
+            else []
         )
         articles.append(
             InlineQueryResultArticle(
@@ -506,12 +517,19 @@ async def handle_inline_share(inline_query: InlineQuery, bot: Bot) -> None:
                 description=f"{t.artist} ({_format_duration(t.duration)})",
                 thumbnail_url=t.thumbnail or None,
                 input_message_content=InputTextMessageContent(
-                    message_text=f"🎵 {t.title}\n👤 {t.artist} ({_format_duration(t.duration)})\n🔗 {t.webpage_url}"
+                    message_text=f"🎵 {t.title}\n👤 {t.artist} ({_format_duration(t.duration)})\n🔗 {share_url or t.webpage_url}"
                 ),
                 reply_markup=kb if kb.inline_keyboard else None,
             )
         )
     await inline_query.answer(articles, cache_time=15, is_personal=True)
+
+
+@router.chosen_inline_result()
+async def handle_chosen_inline_result(chosen: ChosenInlineResult) -> None:
+    """Log inline share only after the user actually sends a result in a chat."""
+    if chosen.from_user and chosen.result_id:
+        await DB.log_event("share", chosen.from_user.id, f"inline:{chosen.result_id}")
 
 
 @router.callback_query(F.data.startswith("pick:"))
@@ -637,6 +655,9 @@ async def main() -> None:
         raise RuntimeError("BOT_TOKEN environment variable is not set.")
 
     await DB.connect()
+    if DB.is_postgres and DB_PATH.is_file():
+        mig = await DB.migrate_from_sqlite(DB_PATH)
+        logger.info("SQLite -> PostgreSQL migration status: %s", mig)
     MUSIC.enable_youtube = (await DB.get_setting("enable_youtube", "1")) == "1"
     MUSIC.enable_soundcloud = (await DB.get_setting("enable_soundcloud", "1")) == "1"
     bot = Bot(token=BOT_TOKEN)
@@ -657,8 +678,19 @@ async def main() -> None:
         bot_username=me_info.username or "",
     )
 
-    use_webhook = _is_https_public() and os.getenv("DISABLE_WEBHOOK", "0") != "1"
-    if use_webhook:
+    web_only = os.getenv("WEB_ONLY", "0") == "1"
+    use_webhook = _is_https_public() and os.getenv("DISABLE_WEBHOOK", "0") != "1" and not web_only
+    if web_only:
+        runner = web.AppRunner(app)
+        await runner.setup()
+        await web.TCPSite(runner, PLAYER_HOST, PLAYER_PORT).start()
+        logger.info("Staging WEB_ONLY server listening on %s:%s (%s/app) — webhook/polling skipped", PLAYER_HOST, PLAYER_PORT, PLAYER_BASE_URL)
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await runner.cleanup()
+            await DB.close()
+    elif use_webhook:
         secret = _derive_webhook_secret(BOT_TOKEN)
 
         async def _on_startup(bot: Bot) -> None:

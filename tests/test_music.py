@@ -426,6 +426,14 @@ class TestProductionAppAndConcurrency(unittest.IsolatedAsyncioTestCase):
             dash = await (await cli.get("/api/owner/dashboard", headers=hdr_owner)).json()
             self.assertGreaterEqual(dash["total_songs_shared"], 1)
             self.assertEqual(dash["recent_broadcasts"][0]["delivered"], 2)
+            self.assertIn("db_engine", dash["telemetry"])
+
+    def test_postgres_sql_translator_and_schema_guard(self) -> None:
+        from storage import _to_pg_sql
+
+        self.assertEqual(_to_pg_sql("SELECT * FROM users WHERE user_id = ? AND theme = ?"), "SELECT * FROM users WHERE user_id = $1 AND theme = $2")
+        with self.assertRaises(ValueError):
+            MusicDatabase("postgresql://user:pass@host/db", db_schema="bad;schema")
 
 
 if __name__ == "__main__":
