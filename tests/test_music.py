@@ -428,6 +428,39 @@ class TestProductionAppAndConcurrency(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(dash["recent_broadcasts"][0]["delivered"], 2)
             self.assertIn("db_engine", dash["telemetry"])
 
+    def test_strict_soundcloud_fallback_rejects_mismatched_songs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = MusicService(Path(tmp), max_duration_sec=600)
+            yt_track = TrackRecord(
+                track_id="karta1",
+                title="Karta Hoon (Official MV) : Gurman | Saaheal | New Hindi Song 2026",
+                artist="Kollabz",
+                album="",
+                duration=251,
+                webpage_url="https://www.youtube.com/watch?v=-OYTPbOGWEU",
+                thumbnail="",
+            )
+            fake_entries = [
+                {"title": "Mat Pooch Mere Mehboob Sanam Tujhe Kitna Pyar Mein Karta Hoon", "uploader": "Shony Jutt", "duration": 499, "webpage_url": "https://soundcloud.com/x/mat-pooch"},
+                {"title": "Fariyad main tujhse karta hoon-original", "uploader": "Musa Qureshi", "duration": 231, "webpage_url": "https://soundcloud.com/x/fariyad"},
+                {"title": "Ride Karta Hoon", "uploader": "Rap'Ops", "duration": 172, "webpage_url": "https://soundcloud.com/x/ride"},
+            ]
+            with patch("music_service.yt_dlp.YoutubeDL") as mock_ydl_cls:
+                ydl = mock_ydl_cls.return_value.__enter__.return_value
+                ydl.extract_info.return_value = {"entries": fake_entries}
+                # None of the unrelated songs should ever match under Karta Hoon - Gurman
+                self.assertEqual(svc._pick_soundcloud_candidates(yt_track, max_results=3), [])
+
+                # Exact song & plausible duration should still match cleanly
+                valid_entries = fake_entries + [
+                    {"title": "Karta Hoon - Gurman", "uploader": "Gurman Official", "duration": 250, "webpage_url": "https://soundcloud.com/x/karta-hoon-gurman"}
+                ]
+                ydl.extract_info.return_value = {"entries": valid_entries}
+                self.assertEqual(
+                    svc._pick_soundcloud_candidates(yt_track, max_results=3),
+                    ["https://soundcloud.com/x/karta-hoon-gurman"],
+                )
+
     def test_postgres_sql_translator_and_schema_guard(self) -> None:
         from storage import _to_pg_sql
 

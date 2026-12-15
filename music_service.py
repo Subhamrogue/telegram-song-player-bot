@@ -78,24 +78,44 @@ def _normalize_title(title: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", cleaned).strip()
 
 
+NOISE_WORDS_RE = re.compile(
+    r"\b(official|video|audio|lyrics?|full\s*song|hd|4k|8k|mv|new\s*hindi\s*song|hindi\s*song|punjabi\s*song|"
+    r"latest|song|original|hitsong|hindisong|viralsong|growth|10\s*minutes?|looped?|loop|best\s*part|20\d\d)\b",
+    flags=re.I,
+)
+EXTRA_SEARCH_NOISE = NOISE_KEYWORDS + ("loop", "looped", "10 minutes", "best part", "qawwali", "jukebox", "mashup")
+
+
+def _clean_tokens(text: str) -> list[str]:
+    cleaned = NOISE_WORDS_RE.sub(" ", text or "")
+    cleaned = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", cleaned)
+    cleaned = re.sub(r"[^a-zA-Z0-9\s]+", " ", cleaned).lower()
+    return [w for w in cleaned.split() if len(w) >= 2]
+
+
 def extract_clean_song_queries(title: str, artist: str = "") -> list[str]:
     """Extract progressive short queries from noisy YouTube titles for fallback search."""
-    parts = [p.strip() for p in re.split(r"[|:\-–—•]", title) if p.strip()]
+    parts = [p.strip() for p in re.split(r"[|:\-–—•/]", title) if p.strip()]
     generic_heads = {"full audio", "full song", "official", "official video", "official audio", "lyric", "lyrics", "song"}
-    head = parts[0] if parts else title
-    if head.lower() in generic_heads and len(parts) > 1:
-        head = parts[1]
+    head_idx = 0
+    if parts and parts[0].lower() in generic_heads and len(parts) > 1:
+        head_idx = 1
+    head_raw = parts[head_idx] if parts else title
 
-    head = re.sub(r"\([^)]*\)|\[[^\]]*\]", "", head)
+    head = re.sub(r"\([^)]*\)|\[[^\]]*\]", "", head_raw)
     head = re.sub(r"\b(?:ft\.?|feat\.?)\b.*$", "", head, flags=re.I)
-    head = re.sub(
-        r"\b(official|video|audio|lyrics?|full\s*song|hd|4k|8k|mv|new\s*hindi\s*song|hindi\s*song|punjabi\s*song|latest|song|20\d\d)\b",
-        "",
-        head,
-        flags=re.I,
-    )
+    head = NOISE_WORDS_RE.sub("", head)
     head = re.sub(r"[^a-zA-Z0-9\s]+", " ", head)
     head = re.sub(r"\s+", " ", head).strip()
+
+    sub_tokens: list[str] = []
+    for seg in parts[head_idx + 1 :]:
+        seg_c = NOISE_WORDS_RE.sub(" ", re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", seg))
+        seg_c = re.sub(r"#\w+", " ", seg_c)
+        seg_c = re.sub(r"[^a-zA-Z0-9\s]+", " ", seg_c).strip()
+        for w in seg_c.split():
+            if len(w) >= 2 and w.lower() not in sub_tokens and w.lower() not in head.lower().split():
+                sub_tokens.append(w)
 
     clean_artist = re.sub(r"[^a-zA-Z0-9\s]+", " ", artist or "").strip()
     artist_lower = clean_artist.lower()
@@ -114,6 +134,8 @@ def extract_clean_song_queries(title: str, artist: str = "") -> list[str]:
         _push(f"{head} {clean_artist}")
     if head:
         _push(head)
+    if head and sub_tokens:
+        _push(f"{head} {' '.join(sub_tokens[:2])}")
     words = head.split()
     if len(words) > 3:
         _push(" ".join(words[:3]))
@@ -319,26 +341,36 @@ class MusicService:
             except Exception:
                 pass
 
-        # Demote unsolicited remix/slowed SoundCloud uploads behind clean originals.
-        sc_tracks.sort(
-            key=lambda t: sum(1 for w in MODIFIER_WORDS if w in t.title.lower() and w not in q_low)
-        )
+        def _search_relevance(t: TrackRecord, is_sc: bool) -> float:
+            q_tokens = _clean_tokens(query)
+            hay_tokens = set(_clean_tokens(f"{t.title} {t.artist}"))
+            title_tokens = _clean_tokens(t.title)
+            matched = sum(1 for w in q_tokens if w in hay_tokens)
+            recall = matched / max(1, len(q_tokens))
+            precision = sum(1 for w in title_tokens if w in q_tokens) / max(1, len(title_tokens))
+            score = recall * 6.0 + precision * 2.5
+            tl = t.title.lower()
+            for nw in EXTRA_SEARCH_NOISE + MODIFIER_WORDS:
+                if nw in tl and nw not in q_low:
+                    score -= 3.0
+            if t.duration and t.duration > self.max_duration_sec:
+                score -= 2.5
+            if is_sc and not _has_yt_cookies() and recall >= 0.65:
+                score += 0.6
+            return score
 
-        # Without YouTube cookies (e.g. cloud servers), prioritize directly playable SoundCloud tracks
-        # while interleaving YouTube results so both reliability and breadth are preserved.
-        primary, secondary = (yt_tracks, sc_tracks) if _has_yt_cookies() else (sc_tracks, yt_tracks)
-        merged: list[TrackRecord] = []
+        ranked_pool: list[tuple[float, TrackRecord]] = []
         seen_ids: set[str] = set()
-        for idx in range(max(len(primary), len(secondary))):
-            for bucket in (primary, secondary):
-                if idx < len(bucket):
-                    t = bucket[idx]
-                    if t.track_id not in seen_ids:
-                        seen_ids.add(t.track_id)
-                        merged.append(t)
-                        if len(merged) >= limit:
-                            return merged
-        return merged[:limit]
+        for t in sc_tracks:
+            if t.track_id not in seen_ids:
+                seen_ids.add(t.track_id)
+                ranked_pool.append((_search_relevance(t, is_sc=True), t))
+        for t in yt_tracks:
+            if t.track_id not in seen_ids:
+                seen_ids.add(t.track_id)
+                ranked_pool.append((_search_relevance(t, is_sc=False), t))
+        ranked_pool.sort(key=lambda item: item[0], reverse=True)
+        return [t for _, t in ranked_pool[:limit]]
 
     async def resolve_stream_url(self, track: TrackRecord, quality: str = "high") -> str:
         """Resolve and cache a direct audio stream URL with automatic expiry parsing."""
@@ -407,6 +439,8 @@ class MusicService:
 
     def _pick_soundcloud_candidates(self, track: TrackRecord, max_results: int = 2) -> list[str]:
         queries = extract_clean_song_queries(track.title, track.artist)
+        if not queries:
+            return []
         opts = {
             **_base_ydl_opts(),
             "extract_flat": True,
@@ -414,14 +448,29 @@ class MusicService:
         }
         seed_lower = track.title.lower()
         artist = track.artist if track.artist != "Unknown Artist" else ""
+        artist_is_label = any(lbl in artist.lower() for lbl in LABEL_CHANNELS)
+        artist_words = set() if artist_is_label else set(_clean_tokens(artist))
+
+        # Core song title tokens (from primary segment) + subtitle/artist tokens (after : or |)
+        parts = [p.strip() for p in re.split(r"[|:\-–—•/]", track.title) if p.strip()]
+        generic_heads = {"full audio", "full song", "official", "official video", "official audio", "lyric", "lyrics", "song"}
+        head_idx = 1 if parts and parts[0].lower() in generic_heads and len(parts) > 1 else 0
+        head_words = set(_clean_tokens(parts[head_idx] if parts else track.title))
+        if not head_words:
+            head_words = set(_clean_tokens(queries[0]))
+        subtitle_words: set[str] = set()
+        for seg in parts[head_idx + 1 :]:
+            subtitle_words.update(_clean_tokens(re.sub(r"#\w+", " ", seg)))
+        hint_artist_words = artist_words | (subtitle_words - head_words)
+        allowed_words = head_words | subtitle_words | artist_words
+
         scored: list[tuple[float, str]] = []
         seen_urls: set[str] = set()
 
-        for q_idx, q in enumerate(queries):
-            core_words = {w for w in q.lower().split() if len(w) >= 3}
+        for q_idx, q in enumerate(queries[:3]):
             try:
                 with yt_dlp.YoutubeDL(opts) as ydl:
-                    data = ydl.extract_info(f"scsearch6:{q}", download=False)
+                    data = ydl.extract_info(f"scsearch8:{q}", download=False)
             except Exception:
                 continue
             entries = [e for e in ((data or {}).get("entries") or []) if e and (e.get("webpage_url") or e.get("url"))]
@@ -429,25 +478,53 @@ class MusicService:
                 url = str(e.get("webpage_url") or e.get("url"))
                 if url in seen_urls:
                     continue
+                seen_urls.add(url)
                 dur = int(e.get("duration") or 0)
                 if dur and (dur < 45 or dur > self.max_duration_sec):
                     continue
-                cand_title = str(e.get("title") or "").lower()
-                cand_artist = str(e.get("uploader") or e.get("artist") or "").lower()
-                hay = f"{cand_title} {cand_artist}"
-                if core_words and not any(w in hay for w in core_words):
+                # Guard 1: Duration must plausibly match the requested song so unrelated remixes/medleys are rejected.
+                if track.duration > 0 and dur > 0:
+                    max_diff = max(25, int(track.duration * 0.22))
+                    if abs(dur - track.duration) > max_diff:
+                        continue
+
+                cand_title_raw = str(e.get("title") or "")
+                cand_title_lower = cand_title_raw.lower()
+                cand_artist_raw = str(e.get("uploader") or e.get("artist") or "")
+                cand_title_tokens = _clean_tokens(cand_title_raw)
+                cand_title_set = set(cand_title_tokens)
+                cand_artist_set = set(_clean_tokens(cand_artist_raw))
+                cand_hay_set = cand_title_set | cand_artist_set
+
+                if not cand_title_tokens or not head_words:
                     continue
-                seen_urls.add(url)
-                overlap = sum(1 for w in core_words if w in hay)
-                score = (overlap / max(1, len(core_words))) * 4.0 - q_idx * 0.4
+
+                # Guard 2: Reject unsolicited covers/karaoke/instrumental/loops when not in original seed title.
+                if any(
+                    nw in cand_title_lower and nw not in seed_lower
+                    for nw in ("cover", "karaoke", "instrumental", "10 minutes", "loop", "qawwali", "mashup", "jukebox")
+                ):
+                    continue
+
+                # Guard 3: Require all (or >= 80% for long titles) core title words to be present in candidate title.
+                head_matches = sum(1 for w in head_words if w in cand_title_set)
+                min_head_required = len(head_words) if len(head_words) <= 3 else max(3, int(len(head_words) * 0.8 + 0.999))
+                if head_matches < min_head_required:
+                    continue
+
+                # Guard 4: Precision check — reject unrelated titles that merely happen to contain common words like "karta hoon".
+                matched_in_cand = sum(1 for w in cand_title_tokens if w in allowed_words)
+                precision = matched_in_cand / max(1, len(cand_title_tokens))
+                artist_match_count = sum(1 for w in hint_artist_words if w in cand_hay_set)
+                min_precision = 0.78 if (len(head_words) <= 2 and artist_match_count == 0) else 0.65
+                if precision < min_precision:
+                    continue
+
+                score = precision * 5.0 + head_matches * 1.5 + artist_match_count * 2.5 - q_idx * 0.25
                 for w in MODIFIER_WORDS:
-                    if w in cand_title and w not in seed_lower:
-                        score -= 2.5
-                if artist and not any(lbl in artist.lower() for lbl in LABEL_CHANNELS) and artist.lower() in hay:
-                    score += 1.5
+                    if w in cand_title_lower and w not in seed_lower:
+                        score -= 3.5
                 scored.append((score, url))
-            if len(scored) >= max_results and q_idx == 0:
-                break
 
         scored.sort(key=lambda pair: pair[0], reverse=True)
         return [u for _, u in scored[:max_results]]

@@ -751,6 +751,7 @@
         isSeeking: false,
         retryCount: 0,
         autoSkipCount: 0,
+        manualPick: false,
         activeTab: "home",
         lastSavedPos: 0,
         auroraOn: localStorage.getItem("mbr_aurora") !== "0",
@@ -1190,10 +1191,10 @@
         }
       }
 
-      function playTrack(track) { haptic(); state.autoSkipCount = 0; guardedPlaybackRequest((s) => api("/api/me/play", { method: "POST", body: { track }, signal: s })); }
-      function playNext() { haptic(); state.autoSkipCount = 0; guardedPlaybackRequest((s) => api("/api/me/next", { method: "POST", signal: s }), state.activeTab === "player"); }
-      function playPrevious() { haptic(); state.autoSkipCount = 0; guardedPlaybackRequest((s) => api("/api/me/previous", { method: "POST", signal: s }), state.activeTab === "player"); }
-      function playQueueIndex(idx) { haptic(); state.autoSkipCount = 0; guardedPlaybackRequest((s) => api("/api/me/queue/play-index", { method: "POST", body: { index: idx }, signal: s })); }
+      function playTrack(track) { haptic(); state.autoSkipCount = 0; state.manualPick = true; guardedPlaybackRequest((s) => api("/api/me/play", { method: "POST", body: { track }, signal: s })); }
+      function playNext() { haptic(); state.autoSkipCount = 0; state.manualPick = false; guardedPlaybackRequest((s) => api("/api/me/next", { method: "POST", signal: s }), state.activeTab === "player"); }
+      function playPrevious() { haptic(); state.autoSkipCount = 0; state.manualPick = false; guardedPlaybackRequest((s) => api("/api/me/previous", { method: "POST", signal: s }), state.activeTab === "player"); }
+      function playQueueIndex(idx) { haptic(); state.autoSkipCount = 0; state.manualPick = true; guardedPlaybackRequest((s) => api("/api/me/queue/play-index", { method: "POST", body: { index: idx }, signal: s })); }
 
       async function addToQueue(track) {
         haptic();
@@ -1347,7 +1348,7 @@
         ["play-icon", "mini-play-icon", "desk-play-icon"].forEach(id => { document.getElementById(id).textContent = "pause"; });
         headerStatus.textContent = "Playing";
       });
-      audio.addEventListener("playing", () => { state.autoSkipCount = 0; });
+      audio.addEventListener("playing", () => { state.autoSkipCount = 0; state.manualPick = false; });
       audio.addEventListener("pause", () => {
         shell.classList.add("paused");
         ["play-icon", "mini-play-icon", "desk-play-icon"].forEach(id => { document.getElementById(id).textContent = "play_arrow"; });
@@ -1374,13 +1375,13 @@
             if (refreshed.stream_url) { state.streamUrl = refreshed.stream_url; audio.src = state.streamUrl; audio.play().catch(() => {}); return; }
           } catch (_) {}
         }
-        if (state.queue.length > 0 && state.autoSkipCount < 2) {
+        if (!state.manualPick && state.queue.length > 0 && state.autoSkipCount < 2) {
           state.autoSkipCount += 1; showToast("Track unavailable — trying next song");
           guardedPlaybackRequest((s) => api("/api/me/next", { method: "POST", signal: s }), state.activeTab === "player");
           return;
         }
         headerStatus.textContent = "Unavailable";
-        showToast("Track unavailable — try another Search result");
+        showToast("Track unavailable (no verified stream) — try another result");
       });
 
       bootstrap();
