@@ -162,6 +162,8 @@ class TestRecommendationAndCache(unittest.TestCase):
                             {"id": "1", "title": "Tum Hi Ho - Arijit Singh", "duration": 260, "webpage_url": "https://soundcloud.com/a/orig"},
                         ]
                     }
+                if target.startswith("https://soundcloud.com/a/full"):
+                    return {"id": "full1", "duration": 240, "url": "https://cdn.sc/a/full.m4a"}
                 return None
 
             ydl.extract_info.side_effect = _extract
@@ -205,6 +207,8 @@ class TestRecommendationAndCache(unittest.TestCase):
                             {"id": "abcdefghijk", "title": "Apna Bana Le YT", "duration": 250, "webpage_url": "https://youtube.com/watch?v=abcdefghijk"},
                         ]
                     }
+                if target.startswith("https://soundcloud.com/a/full"):
+                    return {"id": "full1", "duration": 240, "url": "https://cdn.sc/a/full.m4a"}
                 return None
 
             ydl.extract_info.side_effect = _extract
@@ -580,6 +584,18 @@ class TestProductionAppAndConcurrency(unittest.IsolatedAsyncioTestCase):
             ok_bilal, _sc3, _reason3 = svc._verify_full_candidate(sc_bilal, "Heeriye Jasleen Royal Arijit Singh", heeriye_canon)
             self.assertFalse(ok_bilal)
 
+            # Substring modifiers without word boundaries must be rejected
+            self.assertFalse(svc._verify_full_candidate(
+                TrackRecord(track_id="sc_r1", title="Zara Zara Bahekta Hai SlowedReverb", artist="x", album="", duration=279, webpage_url="https://soundcloud.com/x/r1", thumbnail=""),
+                "Zara Zara Bahekta Hai",
+                [],
+            )[0])
+            self.assertFalse(svc._verify_full_candidate(
+                TrackRecord(track_id="sc_r2", title="Anirudh - Song(DARMENЯEMIX)", artist="x", album="", duration=220, webpage_url="https://soundcloud.com/x/r2", thumbnail=""),
+                "Song Anirudh",
+                [],
+            )[0])
+
             stub = Path(tmp) / "stub.m4a"
             stub.write_bytes(b"\x00\x00\x00\x18stypmsdh" + b"\x00" * 30000)
             with self.assertRaises(ValueError):
@@ -608,6 +624,24 @@ class TestProductionAppAndConcurrency(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("external_url", meta_dict)
             self.assertEqual(_infer_provider("https://hearthis.app/a/b/listen/", "ht_123"), "hearthis")
             self.assertEqual(_infer_provider("https://archive.org/download/a/b.mp3", "ia_a"), "archive")
+
+            # SoundCloud Go+ 30s snippet whose flat metadata claims 279s must fail _probe_sc_playable_sync
+            go_track = TrackRecord(
+                track_id="sc_1222030201",
+                title="Arabic Kuthu",
+                artist="Anirudh",
+                album="",
+                duration=279,
+                webpage_url="https://soundcloud.com/anirudh/arabic-kuthu",
+                thumbnail="",
+            )
+            with patch("music_service.yt_dlp.YoutubeDL") as mock_ydl:
+                mock_ydl.return_value.__enter__.return_value.extract_info.return_value = {
+                    "id": "1222030201",
+                    "duration": 30,
+                    "url": "https://cf-preview-media.sndcdn.com/preview.mp3",
+                }
+                self.assertFalse(svc._probe_sc_playable_sync(go_track))
 
         hdr_u = {"X-Telegram-Init-Data": build_signed_init_data(1001, username="alice")}
         bad_play = await self.client.post(
