@@ -110,6 +110,30 @@ MODIFIER_WORDS = (
     "non-stop",
 )
 
+MODIFIER_SUBSTRINGS = (
+    "slowed",
+    "reverb",
+    "remix",
+    "emix",
+    "mashup",
+    "lofi",
+    "lo-fi",
+    "nightcore",
+    "karaoke",
+    "accoustic",
+    "acoustic",
+    "flute",
+    "instrumental",
+)
+
+
+def _has_unsolicited_modifier(title_low: str, q_low: str = "") -> bool:
+    if any(re.search(rf"\b{re.escape(w)}\b", title_low) and w not in q_low for w in MODIFIER_WORDS):
+        return True
+    if any(sub in title_low and sub not in q_low for sub in MODIFIER_SUBSTRINGS):
+        return True
+    return False
+
 NOISE_WORDS_RE = re.compile(
     r"\b(official|video|audio|lyrics?|lyrical|full\s*song|hd|4k|8k|mv|new\s*hindi\s*song|hindi\s*song|punjabi\s*song|"
     r"telugu\s*song|bengali\s*song|tamil\s*song|malayalam\s*song|latest|song|original|motion|picture|soundtrack|"
@@ -668,6 +692,7 @@ class MusicService:
         self.search_ttl_sec = search_ttl_sec
         self._search_cache: dict[tuple[str, int], tuple[float, list[TrackRecord]]] = {}
         self._stream_cache: dict[tuple[str, str], tuple[str, float]] = {}
+        self._probe_cache: dict[str, tuple[bool, float]] = {}
         self._download_locks: dict[str, asyncio.Lock] = {}
         self._failed_downloads: dict[str, float] = {}
         self.diag_logs: deque[dict[str, Any]] = deque(maxlen=60)
@@ -757,7 +782,7 @@ class MusicService:
             return False, -99.0, "exceeds_max_duration"
 
         # Reject unsolicited remakes, covers, karaoke, slowed, 16D, loops, qawwalis, DJ/mashups, etc.
-        if any(re.search(rf"\b{re.escape(w)}\b", cand_title_low) and w not in q_low for w in MODIFIER_WORDS):
+        if _has_unsolicited_modifier(cand_title_low, q_low):
             return False, -99.0, "unsolicited_modifier"
         title_head = re.split(r"\s[-|–—]\s|\|", cand_title_low, maxsplit=1)[0]
         if re.search(r"\b(?:x|vs)\b", title_head) and not re.search(r"\b(?:x|vs)\b", q_low):
@@ -1069,11 +1094,53 @@ class MusicService:
                 verified_full.append((score, yt))
 
         verified_full.sort(key=lambda pair: pair[0], reverse=True)
-        full_list = [t for _, t in verified_full[:limit]]
+        ranked_tracks = [t for _, t in verified_full]
+
+        # Probe top SoundCloud candidates in parallel to strip Go+ 30s-snippet traps & dead 404 URLs BEFORE showing them.
+        sc_top = [t for t in ranked_tracks[:8] if t.track_id.startswith("sc_")][:5]
+        sc_ok_map: dict[str, bool] = {}
+        if sc_top:
+            with ThreadPoolExecutor(max_workers=len(sc_top)) as pool_p:
+                for trk, ok in zip(sc_top, pool_p.map(self._probe_sc_playable_sync, sc_top)):
+                    sc_ok_map[trk.track_id] = ok
+
+        full_list = [t for t in ranked_tracks if sc_ok_map.get(t.track_id, True)][:limit]
         return {
             "results": full_list,
             "full_count": len(full_list),
         }
+
+    def _probe_sc_playable_sync(self, track: TrackRecord) -> bool:
+        """Verify SoundCloud candidate resolves to a real full-length (>45s) playable stream rather than a Go+ 30s snippet."""
+        if not track.track_id.startswith("sc_"):
+            return True
+        now = time.monotonic()
+        cached = self._probe_cache.get(track.track_id)
+        if cached and cached[1] > now:
+            return cached[0]
+        opts = {
+            **_base_ydl_opts(fast=True),
+            "noplaylist": True,
+            "format": QUALITY_FORMATS["high"],
+            "skip_download": True,
+        }
+        ok = False
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(track.webpage_url, download=False)
+            if info:
+                res_dur = int(info.get("duration") or 0)
+                has_media = bool(info.get("url") or any(isinstance(f, dict) and f.get("url") for f in (info.get("formats") or [])))
+                dur_match = res_dur >= 45 and (
+                    not track.duration or abs(res_dur - track.duration) <= max(25, int(track.duration * 0.25))
+                )
+                ok = has_media and dur_match
+        except Exception:
+            ok = False
+        if len(self._probe_cache) > 512:
+            self._probe_cache.clear()
+        self._probe_cache[track.track_id] = (ok, now + (1800.0 if ok else 300.0))
+        return ok
 
     async def resolve_stream_url(self, track: TrackRecord, quality: str = "high") -> str:
         """Resolve and cache a direct audio stream URL ONLY from the track's own provider URL."""
@@ -1587,7 +1654,7 @@ class MusicService:
                             t.webpage_url
                             and _normalize_title(t.title) != seed_norm
                             and not (t.duration and (t.duration < 45 or t.duration > self.max_duration_sec))
-                            and not any(re.search(rf"\b{re.escape(w)}\b", tl) for w in MODIFIER_WORDS)
+                            and not _has_unsolicited_modifier(tl)
                         ):
                             out_sc.append(t)
             except Exception:
@@ -1598,14 +1665,14 @@ class MusicService:
             return [
                 au for au in _search_audius_sync(q_term, limit=6)
                 if _normalize_title(au.title) != seed_norm
-                and not any(re.search(rf"\b{re.escape(w)}\b", au.title.lower()) for w in MODIFIER_WORDS)
+                and not _has_unsolicited_modifier(au.title.lower())
             ]
 
         def _rec_ht(q_term: str) -> list[TrackRecord]:
             return [
                 ht for ht in _search_hearthis_sync(q_term, limit=5)
                 if _normalize_title(ht.title) != seed_norm
-                and not any(re.search(rf"\b{re.escape(w)}\b", ht.title.lower()) for w in MODIFIER_WORDS)
+                and not _has_unsolicited_modifier(ht.title.lower())
             ]
 
         primary_q = rec_queries[0] if rec_queries else ""
@@ -1614,9 +1681,17 @@ class MusicService:
                 f1 = pool.submit(_rec_sc, primary_q)
                 f2 = pool.submit(_rec_au, artist_q or primary_q)
                 f3 = pool.submit(_rec_ht, artist_q or primary_q)
-                collected.extend(f1.result())
-                collected.extend(f2.result())
-                collected.extend(f3.result())
+                sc_cands = f1.result()
+                au_cands = f2.result()
+                ht_cands = f3.result()
+            collected.extend(au_cands)
+            collected.extend(ht_cands)
+            if sc_cands:
+                sc_top = sc_cands[:4]
+                with ThreadPoolExecutor(max_workers=len(sc_top)) as pool_rp:
+                    for trk, ok in zip(sc_top, pool_rp.map(self._probe_sc_playable_sync, sc_top)):
+                        if ok:
+                            collected.append(trk)
 
         # 3. YouTube Mix only if cookies configured (so Up Next doesn't queue blocked tracks)
         vid = extract_youtube_id(seed_track.webpage_url)

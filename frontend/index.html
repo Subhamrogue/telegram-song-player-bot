@@ -737,7 +737,7 @@
         "<circle cx='200' cy='200' r='22' fill='#d2bbff'/></svg>"
       );
 
-      const APP_BUILD = "v5.0-staging";
+      const APP_BUILD = "v5.1";
       const SILENT_WAV = "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
       const QUALITY_NAMES = { high: "Best Stream (M4A/MP3)", medium: "Standard (<=128 kbps)", low: "Data Saver (<=64 kbps)" };
       const audio = document.getElementById("audio");
@@ -803,7 +803,11 @@
           audio.src = SILENT_WAV;
           const p = audio.play();
           if (p && typeof p.then === "function") {
-            p.then(() => { audio.pause(); state.audioUnlocked = true; logClientDiag("gesture_unlock", "ok"); }).catch(() => {});
+            p.then(() => {
+              if (audio.getAttribute("src") === SILENT_WAV) audio.pause();
+              state.audioUnlocked = true;
+              logClientDiag("gesture_unlock", "ok");
+            }).catch(() => {});
           }
         } catch (_) {}
       }
@@ -1259,17 +1263,19 @@
       }
 
       async function guardedPlaybackRequest(fn, openPlayer = true, optimisticTrack = null) {
-        unlockAudioOnGesture();
         const seq = ++state.playSeq;
         if (state.activeAbort) state.activeAbort.abort();
         state.activeAbort = new AbortController();
         hidePlaybackError();
         if (optimisticTrack && (!state.currentTrack || state.currentTrack.track_id !== optimisticTrack.track_id)) {
-          try { audio.pause(); audio.removeAttribute("src"); audio.load(); } catch (_) {}
+          try {
+            if (!audio.paused && audio.getAttribute("src") !== SILENT_WAV) audio.pause();
+          } catch (_) {}
           state.streamUrl = "";
           state.currentTrack = optimisticTrack;
           renderAll();
         }
+        unlockAudioOnGesture();
         headerStatus.textContent = "Resolving...";
         if (openPlayer) switchTab("player");
         try {
@@ -1380,6 +1386,15 @@
 
       document.getElementById("player-retry-btn").onclick = () => {
         if (!state.currentTrack) return;
+        if (state.streamUrl && !audio.error) {
+          hidePlaybackError();
+          headerStatus.textContent = "Buffering...";
+          const p = audio.play();
+          if (p && typeof p.then === "function") {
+            p.then(() => { state.audioUnlocked = true; }).catch(() => { playTrack(state.currentTrack); });
+            return;
+          }
+        }
         playTrack(state.currentTrack);
       };
       const togglePlay = () => {
