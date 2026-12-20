@@ -276,11 +276,11 @@ def enrich_track_dict(track: TrackRecord) -> dict[str, Any]:
     provider_id = _infer_provider_id(track)
     yt_iframe = provider == "youtube" and not _has_yt_cookies()
     labels = {
-        "soundcloud": "Full • SoundCloud",
-        "audius": "Full • Audius",
-        "hearthis": "Full • Hearthis",
-        "archive": "Full • Archive",
-        "youtube": "YouTube Player" if yt_iframe else "Full • YouTube",
+        "soundcloud": "Audio • SoundCloud",
+        "audius": "Audio • Audius",
+        "hearthis": "Audio • Hearthis",
+        "archive": "Audio • Archive",
+        "youtube": "YouTube Player" if yt_iframe else "Audio • YouTube",
     }
     d.update(
         {
@@ -288,8 +288,9 @@ def enrich_track_dict(track: TrackRecord) -> dict[str, Any]:
             "provider_id": provider_id,
             "playback_type": "full",
             "playback_mode": "youtube_iframe" if yt_iframe else "audio",
+            "supports_background": not yt_iframe,
             "youtube_id": provider_id if provider == "youtube" else "",
-            "source_badge": labels.get(provider, "Full Audio"),
+            "source_badge": labels.get(provider, "Audio"),
         }
     )
     return d

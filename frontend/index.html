@@ -200,6 +200,12 @@
       display: inline-block; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 9999px;
       background: rgba(173, 198, 255, 0.16); color: var(--secondary); margin-left: 6px;
     }
+    .badge-inst.video {
+      background: rgba(251, 191, 36, 0.18); color: #fcd34d;
+    }
+    .mini-tools-row {
+      display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin-bottom: 12px;
+    }
     .row-actions { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
     .mini-btn {
       width: 32px; height: 32px; border-radius: 9999px; border: 1px solid var(--border);
@@ -428,6 +434,10 @@
         </form>
         <div class="sec-head" style="margin-top:8px"><h2>Quick &amp; Recent Searches</h2></div>
         <div id="recent-searches" class="chips"></div>
+        <div class="chips" style="margin-top:-2px">
+          <button type="button" id="search-filter-all" class="chip glass active">All Sources</button>
+          <button type="button" id="search-filter-audio" class="chip glass">Audio Only (Low Data)</button>
+        </div>
         <div id="search-skeleton" class="list" hidden><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>
         <div id="search-results" class="list"></div>
       </section>
@@ -509,6 +519,18 @@
           <button id="add-pl-btn" type="button" class="btn-pill glass"><span class="material-symbols-outlined">playlist_add</span>Save to Playlist</button>
         </div>
 
+        <div class="mini-tools-row">
+          <button id="bg-tg-btn" type="button" class="btn-pill glass" style="font-size:12px;padding:8px 8px" title="Play audio file in Telegram native background player">
+            <span class="material-symbols-outlined" style="font-size:16px">headphones</span>TG BG
+          </button>
+          <button id="sleep-btn" type="button" class="btn-pill glass" style="font-size:12px;padding:8px 8px" title="Sleep timer">
+            <span class="material-symbols-outlined" style="font-size:16px">bedtime</span><span id="sleep-label">Sleep</span>
+          </button>
+          <button id="speed-btn" type="button" class="btn-pill glass" style="font-size:12px;padding:8px 8px" title="Playback speed">
+            <span class="material-symbols-outlined" style="font-size:16px">speed</span><span id="speed-label">1x</span>
+          </button>
+        </div>
+
         <button id="expand-queue-sheet-btn" type="button" class="card glass" style="width:100%;display:flex;align-items:center;justify-content:space-between;color:var(--text);cursor:pointer">
           <div style="text-align:left;min-width:0">
             <div style="font-size:11px;font-weight:700;color:var(--primary);text-transform:uppercase">Up Next</div>
@@ -550,6 +572,11 @@
           <button type="button" class="subtab active" data-lib="favorites">Liked</button>
           <button type="button" class="subtab" data-lib="playlists">Playlists</button>
           <button type="button" class="subtab" data-lib="history">History</button>
+        </div>
+
+        <div class="search-pill glass" style="margin-bottom:12px">
+          <span class="material-symbols-outlined" style="color:var(--muted);font-size:18px">filter_list</span>
+          <input id="lib-filter-input" type="text" placeholder="Filter liked songs or history..." />
         </div>
 
         <div id="lib-favorites" class="list"></div>
@@ -688,6 +715,22 @@
     </div>
   </div>
 
+  <!-- PLAYLIST PICKER GLASS SHEET -->
+  <div id="playlist-sheet" class="sheet-backdrop" hidden>
+    <div class="sheet-panel">
+      <div style="width:40px;height:4px;border-radius:999px;background:var(--dim);margin:0 auto"></div>
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <strong style="font-size:16px">Save to Playlist</strong>
+        <button type="button" id="close-playlist-sheet" class="mini-btn"><span class="material-symbols-outlined">close</span></button>
+      </div>
+      <form id="sheet-new-pl-form" class="search-pill glass">
+        <input id="sheet-new-pl-input" type="text" placeholder="New playlist name..." />
+        <button class="btn-pill primary" type="submit" style="padding:6px 12px">Create &amp; Add</button>
+      </form>
+      <div id="playlist-picker-list" class="list"></div>
+    </div>
+  </div>
+
   <!-- UP NEXT QUICK SHEET (On Now Playing) -->
   <div id="up-next-sheet" class="sheet-backdrop" hidden>
     <div class="sheet-panel">
@@ -746,7 +789,7 @@
         "<circle cx='200' cy='200' r='22' fill='#d2bbff'/></svg>"
       );
 
-      const APP_BUILD = "v5.2";
+      const APP_BUILD = "v5.3";
       const SILENT_WAV = "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
       const QUALITY_NAMES = { high: "Best Stream (M4A/MP3)", medium: "Standard (<=128 kbps)", low: "Data Saver (<=64 kbps)" };
       const audio = document.getElementById("audio");
@@ -782,6 +825,11 @@
         audioUnlocked: false,
         diagEntries: [],
         activeTab: "home",
+        searchAudioOnly: false,
+        libFilter: "",
+        playbackRate: 1,
+        sleepMode: "off",
+        sleepEndsAt: 0,
         lastSavedPos: 0,
         auroraOn: localStorage.getItem("mbr_aurora") !== "0",
         reducedMotion: localStorage.getItem("mbr_motion") === "1",
@@ -792,6 +840,63 @@
       let ytScriptLoading = false;
       let pendingYtLoad = null;
       let ytPollTimer = null;
+      let sleepTimerId = null;
+
+      function applyPlaybackSpeed(rate) {
+        state.playbackRate = rate;
+        const lbl = document.getElementById("speed-label");
+        if (lbl) lbl.textContent = `${rate}x`;
+        try { audio.playbackRate = rate; } catch (_) {}
+        if (ytPlayer && ytReady && typeof ytPlayer.setPlaybackRate === "function") {
+          try { ytPlayer.setPlaybackRate(rate); } catch (_) {}
+        }
+      }
+
+      function pauseActiveEngine() {
+        if (engineMode(state.currentTrack) === "youtube_iframe") {
+          if (ytPlayer && ytReady && typeof ytPlayer.pauseVideo === "function") {
+            try { ytPlayer.pauseVideo(); } catch (_) {}
+          }
+        } else {
+          try { audio.pause(); } catch (_) {}
+        }
+      }
+
+      function clearSleepTimer() {
+        if (sleepTimerId) { clearInterval(sleepTimerId); sleepTimerId = null; }
+        state.sleepMode = "off";
+        state.sleepEndsAt = 0;
+        const lbl = document.getElementById("sleep-label");
+        if (lbl) lbl.textContent = "Sleep";
+      }
+
+      function cycleSleepTimer() {
+        const order = ["off", "15", "30", "60", "track"];
+        const nxt = order[(order.indexOf(state.sleepMode) + 1) % order.length];
+        clearSleepTimer();
+        state.sleepMode = nxt;
+        const lbl = document.getElementById("sleep-label");
+        if (nxt === "off") { showToast("Sleep timer off"); return; }
+        if (nxt === "track") {
+          if (lbl) lbl.textContent = "End";
+          showToast("Will pause at end of current track");
+          return;
+        }
+        const mins = Number(nxt);
+        state.sleepEndsAt = Date.now() + mins * 60000;
+        if (lbl) lbl.textContent = `${mins}m`;
+        showToast(`Sleep timer set for ${mins} minutes`);
+        sleepTimerId = setInterval(() => {
+          const remMs = state.sleepEndsAt - Date.now();
+          if (remMs <= 0) {
+            pauseActiveEngine();
+            clearSleepTimer();
+            showToast("Sleep timer paused playback");
+          } else if (lbl) {
+            lbl.textContent = `${Math.ceil(remMs / 60000)}m`;
+          }
+        }, 15000);
+      }
 
       function engineMode(track = state.currentTrack) {
         return (track && track.playback_mode === "youtube_iframe") ? "youtube_iframe" : "audio";
@@ -823,6 +928,9 @@
           document.getElementById(id).textContent = playing ? "pause" : "play_arrow";
         });
         headerStatus.textContent = playing ? "Playing" : (state.currentTrack ? "Paused" : "Ready");
+        if ("mediaSession" in navigator) {
+          try { navigator.mediaSession.playbackState = playing ? "playing" : "paused"; } catch (_) {}
+        }
       }
 
       function mountYtPlayerInstance(req) {
@@ -877,7 +985,11 @@
               } else if (st === 0) {
                 state.ytIsPlaying = false;
                 stopYtPoll();
-                if (state.prefs.repeat_mode === "one") {
+                if (state.sleepMode === "track") {
+                  clearSleepTimer();
+                  syncPlayUi(false);
+                  showToast("Sleep timer paused playback");
+                } else if (state.prefs.repeat_mode === "one") {
                   try { ytPlayer.seekTo(0, true); ytPlayer.playVideo(); } catch (_) {}
                 } else if (state.prefs.autoplay || state.queue.length > 0 || state.prefs.repeat_mode === "all") {
                   playNext();
@@ -1114,7 +1226,7 @@
         strong.textContent = track.title;
         if (track.source_badge) {
           const b = document.createElement("span");
-          b.className = "badge-inst";
+          b.className = "badge-inst" + (engineMode(track) === "youtube_iframe" ? " video" : "");
           b.textContent = track.source_badge;
           strong.appendChild(b);
         }
@@ -1195,14 +1307,19 @@
       function renderSearchResults() {
         const out = document.getElementById("search-results");
         out.innerHTML = "";
-        const items = state.lastSearchResults;
+        const rawItems = state.lastSearchResults;
+        const items = state.searchAudioOnly
+          ? rawItems.filter(t => engineMode(t) === "audio")
+          : rawItems;
 
         if (!items.length) {
           if (document.getElementById("search-input").value.trim()) {
             const box = document.createElement("div");
             box.className = "card glass";
             box.style.cssText = "text-align:center;color:var(--muted);display:flex;flex-direction:column;gap:10px;align-items:center";
-            box.innerHTML = `<strong style="color:var(--text)">Full song unavailable.</strong><span style="font-size:12px">No verified full-length stream matched this exact recording.</span>`;
+            box.innerHTML = (state.searchAudioOnly && rawItems.length)
+              ? `<strong style="color:var(--text)">No audio-only version found.</strong><span style="font-size:12px">Tap "All Sources" to show the YouTube video player fallback.</span>`
+              : `<strong style="color:var(--text)">Full song unavailable.</strong><span style="font-size:12px">No verified full-length stream matched this exact recording.</span>`;
             out.appendChild(box);
           } else {
             out.innerHTML = `<div class="card glass" style="text-align:center;color:var(--muted)">Search any full-length song, artist, or link above.</div>`;
@@ -1227,7 +1344,9 @@
         const badgeExtra = (state.currentTrack && state.currentTrack.source_badge) ? ` • ${state.currentTrack.source_badge}` : "";
         document.getElementById("autoplay-toggle-btn").textContent = state.prefs.autoplay ? "ON" : "OFF";
         document.getElementById("quality-label").textContent = qLabel;
-        document.getElementById("np-quality-badge").textContent = isYtMode ? "YouTube Player • Keep screen on" : `${qLabel}${badgeExtra}`;
+        document.getElementById("np-quality-badge").textContent = isYtMode ? "YouTube Video • Uses video data • Keep screen on" : `${qLabel}${badgeExtra}`;
+        const bgTgBtn = document.getElementById("bg-tg-btn");
+        if (bgTgBtn) bgTgBtn.hidden = !state.currentTrack || isYtMode;
         document.getElementById("desk-quality-note").textContent = `Active tier: ${qLabel}`;
         document.querySelectorAll(".qual-btn").forEach(b => b.classList.toggle("active", b.dataset.q === state.prefs.quality));
         document.getElementById("shuffle-btn").classList.toggle("active", state.prefs.shuffle);
@@ -1290,13 +1409,17 @@
           }
         });
 
+        const filt = (state.libFilter || "").trim().toLowerCase();
+        const matchFilt = (item) => !filt || `${item.title || ""} ${item.artist || ""}`.toLowerCase().includes(filt);
+
         document.getElementById("liked-count-label").textContent = `${state.favorites.length} tracks`;
         const favList = document.getElementById("lib-favorites");
         favList.innerHTML = "";
-        if (!state.favorites.length) {
-          favList.innerHTML = `<div class="card glass" style="text-align:center;color:var(--muted);font-size:13px">No liked songs yet.</div>`;
+        const visibleFavs = state.favorites.filter(matchFilt);
+        if (!visibleFavs.length) {
+          favList.innerHTML = `<div class="card glass" style="text-align:center;color:var(--muted);font-size:13px">${filt ? "No matching liked songs." : "No liked songs yet."}</div>`;
         } else {
-          state.favorites.forEach(item => {
+          visibleFavs.forEach(item => {
             favList.appendChild(makeTrackRow(item, iconBtn("playlist_add", "Queue", () => addToQueue(item)), () => playTrack(item)));
           });
         }
@@ -1329,9 +1452,11 @@
         const histList = document.getElementById("history-list");
         const homeRecent = document.getElementById("home-recent");
         histList.innerHTML = ""; homeRecent.innerHTML = "";
-        state.history.forEach((item, i) => {
+        state.history.filter(matchFilt).forEach((item) => {
           histList.appendChild(makeTrackRow(item, iconBtn("playlist_add", "Queue", () => addToQueue(item)), () => playTrack(item)));
-          if (i < 5) homeRecent.appendChild(makeTrackRow(item, iconBtn("playlist_add", "Queue", () => addToQueue(item)), () => playTrack(item)));
+        });
+        state.history.slice(0, 5).forEach((item) => {
+          homeRecent.appendChild(makeTrackRow(item, iconBtn("playlist_add", "Queue", () => addToQueue(item)), () => playTrack(item)));
         });
 
         const rs = document.getElementById("recent-searches");
@@ -1700,17 +1825,101 @@
         state.isFavorite = d.is_favorite; state.favorites = d.favorites; renderAll();
         showToast(state.isFavorite ? "Added to Liked Songs" : "Removed from Liked Songs");
       };
-      document.getElementById("add-pl-btn").onclick = async () => {
-        if (!state.currentTrack) return;
-        let pl = state.playlists[0];
-        if (!pl) {
-          const name = prompt("Create a playlist name:", "My Mix");
-          if (!name) return;
-          const r = await api("/api/me/playlists", { method: "POST", body: { name } }); state.playlists = r.playlists; pl = state.playlists[0];
+      function renderPlaylistPicker() {
+        const list = document.getElementById("playlist-picker-list");
+        if (!list) return;
+        list.innerHTML = "";
+        if (!state.playlists.length) {
+          list.innerHTML = `<div class="card glass" style="text-align:center;color:var(--muted);font-size:13px">Create your first playlist above.</div>`;
+          return;
         }
-        const r = await api(`/api/me/playlists/${pl.id}/add`, { method: "POST", body: { track: state.currentTrack } });
-        state.playlists = r.playlists; renderAll(); showToast("Saved to " + pl.name);
+        state.playlists.forEach(pl => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "btn-pill glass";
+          btn.style.cssText = "justify-content:space-between;width:100%;padding:12px 14px";
+          const nameSpan = document.createElement("span");
+          nameSpan.textContent = pl.name;
+          const cntSpan = document.createElement("span");
+          cntSpan.className = "mono";
+          cntSpan.style.cssText = "font-size:11px;color:var(--muted)";
+          cntSpan.textContent = `${(pl.tracks || []).length} songs`;
+          btn.appendChild(nameSpan);
+          btn.appendChild(cntSpan);
+          btn.onclick = async () => {
+            if (!state.currentTrack) return;
+            const r = await api(`/api/me/playlists/${pl.id}/add`, { method: "POST", body: { track: state.currentTrack } });
+            state.playlists = r.playlists;
+            document.getElementById("playlist-sheet").hidden = true;
+            renderAll();
+            showToast("Saved to " + pl.name);
+          };
+          list.appendChild(btn);
+        });
+      }
+
+      document.getElementById("add-pl-btn").onclick = () => {
+        if (!state.currentTrack) return showToast("Play a track first");
+        renderPlaylistPicker();
+        document.getElementById("playlist-sheet").hidden = false;
       };
+      document.getElementById("close-playlist-sheet").onclick = () => { document.getElementById("playlist-sheet").hidden = true; };
+      document.getElementById("sheet-new-pl-form").onsubmit = async (e) => {
+        e.preventDefault();
+        const inp = document.getElementById("sheet-new-pl-input");
+        const name = inp.value.trim();
+        if (!name || !state.currentTrack) return;
+        const created = await api("/api/me/playlists", { method: "POST", body: { name } });
+        state.playlists = created.playlists;
+        const newPl = state.playlists[0];
+        if (newPl) {
+          const added = await api(`/api/me/playlists/${newPl.id}/add`, { method: "POST", body: { track: state.currentTrack } });
+          state.playlists = added.playlists;
+        }
+        inp.value = "";
+        document.getElementById("playlist-sheet").hidden = true;
+        renderAll();
+        showToast("Saved to " + name);
+      };
+      document.getElementById("bg-tg-btn").onclick = async () => {
+        if (!state.currentTrack || engineMode(state.currentTrack) !== "audio") return;
+        showToast("Sending audio to Telegram native player...");
+        try {
+          await api("/api/me/send/" + state.currentTrack.track_id, { method: "POST" });
+          showToast("Sent! Play from Telegram chat for lock-screen audio.");
+        } catch (err) { showToast(err.message); }
+      };
+      document.getElementById("sleep-btn").onclick = cycleSleepTimer;
+      document.getElementById("speed-btn").onclick = () => {
+        const rates = [1, 1.25, 1.5, 0.75];
+        applyPlaybackSpeed(rates[(rates.indexOf(state.playbackRate) + 1) % rates.length]);
+      };
+      document.getElementById("search-filter-all").onclick = () => {
+        state.searchAudioOnly = false;
+        document.getElementById("search-filter-all").classList.add("active");
+        document.getElementById("search-filter-audio").classList.remove("active");
+        renderSearchResults();
+      };
+      document.getElementById("search-filter-audio").onclick = () => {
+        state.searchAudioOnly = true;
+        document.getElementById("search-filter-audio").classList.add("active");
+        document.getElementById("search-filter-all").classList.remove("active");
+        renderSearchResults();
+      };
+      document.getElementById("lib-filter-input").oninput = (e) => {
+        state.libFilter = e.target.value || "";
+        renderAll();
+      };
+      window.addEventListener("keydown", (e) => {
+        const tag = (e.target && e.target.tagName) || "";
+        if (tag === "INPUT" || tag === "TEXTAREA") return;
+        if (e.code === "Space") { e.preventDefault(); togglePlay(); }
+        else if (e.code === "ArrowLeft") { seekActiveTo(getActivePos() - 10); }
+        else if (e.code === "ArrowRight") { seekActiveTo(Math.min(getActiveDur(), getActivePos() + 10)); }
+        else if (e.key === "m" || e.key === "M") { document.getElementById("mute-btn").click(); }
+        else if (e.key === "n" || e.key === "N") { playNext(); }
+        else if (e.key === "p" || e.key === "P") { playPrevious(); }
+      });
       document.getElementById("new-pl-form").onsubmit = async (e) => {
         e.preventDefault();
         const inp = document.getElementById("new-pl-input"); if (!inp.value.trim()) return;
@@ -1748,6 +1957,11 @@
       audio.addEventListener("timeupdate", () => {
         if (engineMode(state.currentTrack) !== "audio") return;
         if (!state.isSeeking) updateSlider(audio.currentTime, audio.duration || (state.currentTrack ? state.currentTrack.duration : 0));
+        if ("mediaSession" in navigator && typeof navigator.mediaSession.setPositionState === "function" && Number.isFinite(audio.duration) && audio.duration > 0) {
+          try {
+            navigator.mediaSession.setPositionState({ duration: audio.duration, playbackRate: audio.playbackRate || 1, position: Math.min(audio.duration, Math.max(0, audio.currentTime)) });
+          } catch (_) {}
+        }
         if (Math.abs(audio.currentTime - state.lastSavedPos) >= 10) {
           state.lastSavedPos = audio.currentTime;
           api("/api/me/progress", { method: "POST", body: { position_sec: audio.currentTime, is_playing: !audio.paused } }).catch(() => {});
@@ -1755,7 +1969,11 @@
       });
       audio.addEventListener("ended", () => {
         if (engineMode(state.currentTrack) !== "audio") return;
-        if (state.prefs.repeat_mode === "one") { audio.currentTime = 0; audio.play().catch(() => {}); }
+        if (state.sleepMode === "track") {
+          clearSleepTimer();
+          syncPlayUi(false);
+          showToast("Sleep timer paused playback");
+        } else if (state.prefs.repeat_mode === "one") { audio.currentTime = 0; audio.play().catch(() => {}); }
         else if (state.prefs.autoplay || state.queue.length > 0 || state.prefs.repeat_mode === "all") playNext();
       });
       audio.addEventListener("error", async () => {
