@@ -229,10 +229,12 @@ def _make_provider_track_id(provider: str, provider_id: str, url: str, title: st
         return f"ht_{clean_pid}"
     elif provider == "archive" and clean_pid:
         return f"ia_{clean_pid}"
+    elif provider == "jamendo" and clean_pid:
+        return f"jm_{clean_pid}"
     elif provider == "soundcloud" and clean_pid:
         return f"sc_{clean_pid}"
     raw = f"{provider}:{url or title}".encode("utf-8", errors="ignore")
-    prefix = {"youtube": "yt", "audius": "au", "hearthis": "ht", "archive": "ia", "soundcloud": "sc"}.get(provider, "tr")
+    prefix = {"youtube": "yt", "audius": "au", "hearthis": "ht", "archive": "ia", "jamendo": "jm", "soundcloud": "sc"}.get(provider, "tr")
     return f"{prefix}_{hashlib.sha1(raw).hexdigest()[:12]}"
 
 
@@ -244,6 +246,8 @@ def _infer_provider(url: str, track_id: str = "") -> str:
         return "hearthis"
     if track_id.startswith("ia_") or "archive.org" in low_u:
         return "archive"
+    if track_id.startswith("jm_") or "jamendo.com" in low_u:
+        return "jamendo"
     if track_id.startswith("it_") or track_id.startswith("meta_") or "apple.com" in low_u:
         return "itunes"
     if track_id.startswith("sc_") or "soundcloud.com" in low_u:
@@ -280,6 +284,7 @@ def enrich_track_dict(track: TrackRecord) -> dict[str, Any]:
         "audius": "Audio • Audius",
         "hearthis": "Audio • Hearthis",
         "archive": "Audio • Archive",
+        "jamendo": "Audio • Jamendo",
         "youtube": "YouTube Player" if yt_iframe else "Audio • YouTube",
     }
     d.update(
@@ -698,6 +703,7 @@ class MusicService:
         max_cache_bytes: int = 250 * 1024 * 1024,
         search_ttl_sec: int = 600,
         youtube_api_key: str | None = None,
+        jamendo_client_id: str | None = None,
     ) -> None:
         self.download_dir = download_dir
         self.max_duration_sec = max_duration_sec
@@ -706,8 +712,12 @@ class MusicService:
         self.youtube_api_key = (
             os.getenv("YOUTUBE_API_KEY", "") if youtube_api_key is None else youtube_api_key
         ).strip()
+        self.jamendo_client_id = (
+            os.getenv("JAMENDO_CLIENT_ID", "") if jamendo_client_id is None else jamendo_client_id
+        ).strip()
         self._search_cache: dict[tuple[str, int], tuple[float, list[TrackRecord]]] = {}
         self._yt_api_cache: dict[str, tuple[float, list[TrackRecord]]] = {}
+        self._jm_cache: dict[str, tuple[float, list[TrackRecord]]] = {}
         self._stream_cache: dict[tuple[str, str], tuple[str, float]] = {}
         self._probe_cache: dict[str, tuple[bool, float]] = {}
         self._download_locks: dict[str, asyncio.Lock] = {}
@@ -718,6 +728,7 @@ class MusicService:
             "audius": {"calls": 0, "errors": 0},
             "hearthis": {"calls": 0, "errors": 0},
             "archive": {"calls": 0, "errors": 0},
+            "jamendo": {"calls": 0, "errors": 0},
             "youtube": {"calls": 0, "errors": 0},
             "itunes": {"calls": 0, "errors": 0},
         }
@@ -1008,18 +1019,23 @@ class MusicService:
                 self.provider_stats["youtube"]["errors"] += 1
             return res
 
-        with ThreadPoolExecutor(max_workers=6) as pool:
+        def _fetch_jamendo(q_str: str, lim: int = 6) -> list[TrackRecord]:
+            return self._search_jamendo_sync(q_str, limit=lim)
+
+        with ThreadPoolExecutor(max_workers=7) as pool:
             f_it = pool.submit(_fetch_itunes)
             f_sc = pool.submit(_fetch_sc, query, 10)
             f_au = pool.submit(_fetch_audius, query, 6)
             f_ht = pool.submit(_fetch_hearthis, query, 6)
             f_ia = pool.submit(_fetch_archive, query, 3)
+            f_jm = pool.submit(_fetch_jamendo, query, 6)
             f_yt = pool.submit(_fetch_yt)
             itunes_hits = f_it.result()
             sc_raw = f_sc.result()
             au_raw = f_au.result()
             ht_raw = f_ht.result()
             ia_raw = f_ia.result()
+            jm_raw = f_jm.result()
             yt_raw = f_yt.result()
 
         q_set = set(q_tokens)
@@ -1073,6 +1089,7 @@ class MusicService:
         _score_full_list(sc_raw)
         _score_full_list(ht_raw)
         _score_full_list(ia_raw)
+        _score_full_list(jm_raw)
 
         # Secondary clean-title search across Audius + SoundCloud + Hearthis when primary noisy query yields < 2 verified tracks
         if len(verified_full) < 2 and matching_canon:
@@ -1239,6 +1256,59 @@ class MusicService:
             self.provider_stats["youtube"]["errors"] += 1
         return out
 
+    def _search_jamendo_sync(self, query: str, limit: int = 6) -> list[TrackRecord]:
+        """Search official Jamendo API v3 (Creative Commons / indie full-length MP3 streams, cached 6h)."""
+        if not self.jamendo_client_id:
+            return []
+        norm_key = " ".join(_clean_tokens(query)) or query.lower().strip()
+        now = time.monotonic()
+        cached = self._jm_cache.get(norm_key)
+        if cached and now - cached[0] < 21600.0:
+            self.cache_hits += 1
+            return list(cached[1])
+        self.provider_stats["jamendo"]["calls"] += 1
+        out: list[TrackRecord] = []
+        try:
+            params = urllib.parse.urlencode(
+                {
+                    "client_id": self.jamendo_client_id,
+                    "format": "json",
+                    "limit": str(max(1, min(10, limit))),
+                    "audioformat": "mp32",
+                    "search": query,
+                }
+            )
+            req = urllib.request.Request(
+                f"https://api.jamendo.com/v3.0/tracks/?{params}",
+                headers={"User-Agent": "MusicByRelax/5.5"},
+            )
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            for item in data.get("results") or []:
+                tid = str(item.get("id") or "").strip()
+                title = str(item.get("name") or "").strip()
+                audio_url = str(item.get("audio") or "").strip()
+                dur = int(item.get("duration") or 0)
+                if not tid or not title or not audio_url or dur < 45 or dur > self.max_duration_sec:
+                    continue
+                out.append(
+                    TrackRecord(
+                        track_id=f"jm_{tid}",
+                        title=title,
+                        artist=str(item.get("artist_name") or "Unknown Artist").strip(),
+                        album=str(item.get("album_name") or "").strip(),
+                        duration=dur,
+                        webpage_url=audio_url,
+                        thumbnail=str(item.get("image") or item.get("album_image") or "").strip(),
+                    )
+                )
+            if len(self._jm_cache) > 512:
+                self._jm_cache.clear()
+            self._jm_cache[norm_key] = (now, list(out))
+        except Exception:
+            self.provider_stats["jamendo"]["errors"] += 1
+        return out
+
     def _probe_sc_playable_sync(self, track: TrackRecord) -> bool:
         """Verify SoundCloud candidate resolves to a real full-length (>45s) playable stream rather than a Go+ 30s snippet."""
         if not track.track_id.startswith("sc_"):
@@ -1282,7 +1352,7 @@ class MusicService:
             return cached[0]
 
         provider = _infer_provider(track.webpage_url, track.track_id)
-        if provider in ("audius", "hearthis", "archive"):
+        if provider in ("audius", "hearthis", "archive", "jamendo"):
             safe = validate_public_url(track.webpage_url)
             self._stream_cache[cache_key] = (safe, now + 3600.0)
             return safe
@@ -1602,7 +1672,7 @@ class MusicService:
             raise ValueError("30-second previews have been removed; full-length tracks only.")
         if provider == "audius":
             return self._download_audius_track(track, quality)
-        if provider in ("hearthis", "archive"):
+        if provider in ("hearthis", "archive", "jamendo"):
             return self._download_http_audio(track, quality, provider)
 
         if track.duration and track.duration > self.max_duration_sec:
@@ -1815,6 +1885,14 @@ class MusicService:
                 ht_cands = f3.result()
             collected.extend(au_cands)
             collected.extend(ht_cands)
+            if self.jamendo_client_id:
+                collected.extend(
+                    [
+                        jm for jm in self._search_jamendo_sync(artist_q or primary_q, limit=5)
+                        if _normalize_title(jm.title) != seed_norm
+                        and not _has_unsolicited_modifier(jm.title.lower())
+                    ]
+                )
             if sc_cands:
                 sc_top = sc_cands[:4]
                 with ThreadPoolExecutor(max_workers=len(sc_top)) as pool_rp:

@@ -797,6 +797,70 @@ class TestProductionAppAndConcurrency(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r2.status, 200)
             self.assertEqual(mock_open.call_count, 1)
 
+    async def test_jamendo_api_search_enrichment_and_cache(self) -> None:
+        from music_service import _infer_provider, enrich_track_dict
+
+        class _FakeResp:
+            def __init__(self, payload: dict):
+                self._raw = json.dumps(payload).encode("utf-8")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self) -> bytes:
+                return self._raw
+
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = MusicService(Path(tmp), jamendo_client_id="demo_jm_id")
+            svc.enable_soundcloud = False
+            calls: list[str] = []
+
+            def _fake_urlopen(req, timeout=8):
+                u = req.full_url if hasattr(req, "full_url") else str(req)
+                calls.append(u)
+                return _FakeResp({"results": [
+                    {
+                        "id": "123456",
+                        "name": "Acoustic Breeze",
+                        "duration": 165,
+                        "artist_name": "Sample Artist",
+                        "album_name": "Indie Album",
+                        "image": "https://usercontent.jamendo.com/albums/123/images/270.jpg",
+                        "audio": "https://prod-1.storage.jamendo.com/?trackid=123456&format=mp32",
+                    },
+                    {
+                        "id": "999",
+                        "name": "Tiny Clip",
+                        "duration": 20,
+                        "artist_name": "Sample Artist",
+                        "audio": "https://prod-1.storage.jamendo.com/?trackid=999&format=mp32",
+                    },
+                ]})
+
+            with (
+                patch("music_service._lookup_canonical_metadata_sync", return_value=[]),
+                patch("music_service._search_audius_sync", return_value=[]),
+                patch("music_service._search_hearthis_sync", return_value=[]),
+                patch("music_service._search_archive_sync", return_value=[]),
+                patch("music_service.urllib.request.urlopen", side_effect=_fake_urlopen),
+            ):
+                res = await svc.search_tracks_detailed("Acoustic Breeze", limit=5)
+                self.assertEqual(len(res["results"]), 1)
+                trk = res["results"][0]
+                self.assertEqual(trk.track_id, "jm_123456")
+                self.assertEqual(_infer_provider(trk.webpage_url, trk.track_id), "jamendo")
+                meta = enrich_track_dict(trk)
+                self.assertEqual(meta["playback_mode"], "audio")
+                self.assertTrue(meta["supports_background"])
+                self.assertEqual(meta["source_badge"], "Audio • Jamendo")
+                before = len(calls)
+                _res2 = svc._search_jamendo_sync("Acoustic Breeze", limit=5)
+                self.assertEqual(len(_res2), 1)
+                self.assertEqual(len(calls), before)
+
 
 if __name__ == "__main__":
     unittest.main()
