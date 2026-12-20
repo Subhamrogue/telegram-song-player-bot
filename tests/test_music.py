@@ -651,6 +651,152 @@ class TestProductionAppAndConcurrency(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(bad_play.status, 400)
 
+    async def test_youtube_api_fallback_and_iframe_mode(self) -> None:
+        from music_service import _parse_iso8601_duration, enrich_track_dict
+        import security
+
+        self.assertEqual(_parse_iso8601_duration("PT3M45S"), 225)
+        self.assertEqual(_parse_iso8601_duration("PT1H2M3S"), 3723)
+
+        class _FakeResp:
+            def __init__(self, payload: dict):
+                self._raw = json.dumps(payload).encode("utf-8")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self) -> bytes:
+                return self._raw
+
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = MusicService(Path(tmp), youtube_api_key="test_yt_key")
+            svc.enable_soundcloud = False
+            calls: list[str] = []
+
+            def _fake_urlopen(req, timeout=8):
+                u = req.full_url if hasattr(req, "full_url") else str(req)
+                calls.append(u)
+                if "youtube/v3/search" in u:
+                    return _FakeResp({"items": [
+                        {"id": {"videoId": "abc12345678"}},
+                        {"id": {"videoId": "short999999"}},
+                        {"id": {"videoId": "noembed9999"}},
+                    ]})
+                if "youtube/v3/videos" in u:
+                    return _FakeResp({"items": [
+                        {
+                            "id": "abc12345678",
+                            "snippet": {"title": "Karta Hoon", "channelTitle": "Gurman - Topic", "thumbnails": {"high": {"url": "https://i.ytimg.com/vi/abc12345678/hqdefault.jpg"}}},
+                            "contentDetails": {"duration": "PT3M30S"},
+                            "status": {"embeddable": True, "privacyStatus": "public"},
+                        },
+                        {
+                            "id": "short999999",
+                            "snippet": {"title": "Karta Hoon Short", "channelTitle": "Gurman"},
+                            "contentDetails": {"duration": "PT25S"},
+                            "status": {"embeddable": True, "privacyStatus": "public"},
+                        },
+                        {
+                            "id": "noembed9999",
+                            "snippet": {"title": "Karta Hoon Blocked", "channelTitle": "Gurman"},
+                            "contentDetails": {"duration": "PT3M20S"},
+                            "status": {"embeddable": False, "privacyStatus": "public"},
+                        },
+                    ]})
+                raise RuntimeError(f"unexpected url: {u}")
+
+            with (
+                patch("music_service._lookup_canonical_metadata_sync", return_value=[]),
+                patch("music_service._search_audius_sync", return_value=[]),
+                patch("music_service._search_hearthis_sync", return_value=[]),
+                patch("music_service._search_archive_sync", return_value=[]),
+                patch("music_service.urllib.request.urlopen", side_effect=_fake_urlopen),
+            ):
+                res = await svc.search_tracks_detailed("Karta Hoon Gurman", limit=6)
+                self.assertEqual(len(res["results"]), 1)
+                trk = res["results"][0]
+                self.assertEqual(trk.track_id, "yt_abc12345678")
+                self.assertEqual(trk.artist, "Gurman")
+                self.assertEqual(trk.duration, 210)
+                enriched = enrich_track_dict(trk)
+                self.assertEqual(enriched["playback_mode"], "youtube_iframe")
+                self.assertEqual(enriched["youtube_id"], "abc12345678")
+                self.assertEqual(enriched["source_badge"], "YouTube Player")
+                before = len(calls)
+                _res2 = svc._search_youtube_api_sync("Karta Hoon Gurman", limit=6)
+                self.assertEqual(len(_res2), 1)
+                self.assertEqual(len(calls), before)
+
+        hdr_u = {"X-Telegram-Init-Data": build_signed_init_data(1001, username="alice")}
+        with patch.object(self.music, "has_youtube_cookies", return_value=False):
+            yt_play = await self.client.post(
+                "/api/me/play",
+                headers=hdr_u,
+                json={"track": {"track_id": "yt_abc12345678", "title": "Karta Hoon", "artist": "Gurman", "duration": 210, "webpage_url": "https://www.youtube.com/watch?v=abc12345678"}},
+            )
+            self.assertEqual(yt_play.status, 200)
+            pdata = await yt_play.json()
+            self.assertEqual(pdata["stream_url"], "")
+            self.assertEqual(pdata["session"]["current_track"]["playback_mode"], "youtube_iframe")
+            self.assertEqual(pdata["session"]["current_track"]["youtube_id"], "abc12345678")
+
+            st_tok = security.create_stream_token(1001, "yt_abc12345678", TEST_BOT_TOKEN, "")
+            bad_stream = await self.client.get(f"/stream/yt_abc12345678?st={st_tok}&q=high")
+            self.assertEqual(bad_stream.status, 400)
+
+    async def test_pwa_session_security_assets_and_lyrics(self) -> None:
+        hdr_owner = {"X-Telegram-Init-Data": build_signed_init_data(9999, username="owner")}
+        pwa_res = await self.client.post("/api/me/pwa-link", headers=hdr_owner)
+        self.assertEqual(pwa_res.status, 200)
+        tok = (await pwa_res.json())["token"]
+
+        # PWA token works for public player endpoints
+        hdr_pwa = {"X-App-Session": tok}
+        st_ok = await self.client.get("/api/me/state", headers=hdr_pwa)
+        self.assertEqual(st_ok.status, 200)
+
+        # PWA token MUST NEVER grant Owner Console access or mint another PWA token
+        self.assertEqual((await self.client.get("/api/owner/dashboard", headers=hdr_pwa)).status, 401)
+        self.assertEqual((await self.client.post("/api/me/pwa-link", headers=hdr_pwa)).status, 401)
+
+        # Tampered token rejected
+        self.assertEqual((await self.client.get("/api/me/state", headers={"X-App-Session": tok[:-2] + "xx"})).status, 401)
+
+        # PWA assets served cleanly
+        self.assertEqual((await self.client.get("/manifest.json")).status, 200)
+        self.assertEqual((await self.client.get("/sw.js")).status, 200)
+        self.assertEqual((await self.client.get("/icon.svg")).status, 200)
+
+        # Lyrics proxy & cache
+        class _FakeResp:
+            def __init__(self, payload: dict):
+                self._raw = json.dumps(payload).encode("utf-8")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self) -> bytes:
+                return self._raw
+
+        with patch(
+            "player_server.urllib.request.urlopen",
+            return_value=_FakeResp({"syncedLyrics": "[00:01.00] Hello world", "plainLyrics": "Hello world"}),
+        ) as mock_open:
+            r1 = await self.client.get("/api/me/lyrics?title=TestSong&artist=Artist&duration=180", headers=hdr_pwa)
+            self.assertEqual(r1.status, 200)
+            d1 = await r1.json()
+            self.assertTrue(d1["found"])
+            self.assertIn("Hello world", d1["synced"])
+            r2 = await self.client.get("/api/me/lyrics?title=TestSong&artist=Artist&duration=180", headers=hdr_pwa)
+            self.assertEqual(r2.status, 200)
+            self.assertEqual(mock_open.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

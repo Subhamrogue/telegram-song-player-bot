@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import html
 import json
 import logging
 import os
@@ -261,24 +262,35 @@ def _infer_provider_id(track: TrackRecord) -> str:
     return track.track_id
 
 
+def _parse_iso8601_duration(dur_str: str) -> int:
+    m = re.match(r"^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$", (dur_str or "").strip().upper())
+    if not m:
+        return 0
+    return int(m.group(1) or 0) * 3600 + int(m.group(2) or 0) * 60 + int(m.group(3) or 0)
+
+
 def enrich_track_dict(track: TrackRecord) -> dict[str, Any]:
     """Attach verified full-length source identity without previews or external redirects."""
     d = track.to_dict()
     provider = _infer_provider(track.webpage_url, track.track_id)
     provider_id = _infer_provider_id(track)
+    yt_iframe = provider == "youtube" and not _has_yt_cookies()
     labels = {
-        "soundcloud": "Full • SoundCloud",
-        "audius": "Full • Audius",
-        "hearthis": "Full • Hearthis",
-        "archive": "Full • Archive",
-        "youtube": "Full • YouTube",
+        "soundcloud": "Audio • SoundCloud",
+        "audius": "Audio • Audius",
+        "hearthis": "Audio • Hearthis",
+        "archive": "Audio • Archive",
+        "youtube": "YouTube Player" if yt_iframe else "Audio • YouTube",
     }
     d.update(
         {
             "provider": provider,
             "provider_id": provider_id,
             "playback_type": "full",
-            "source_badge": labels.get(provider, "Full Audio"),
+            "playback_mode": "youtube_iframe" if yt_iframe else "audio",
+            "supports_background": not yt_iframe,
+            "youtube_id": provider_id if provider == "youtube" else "",
+            "source_badge": labels.get(provider, "Audio"),
         }
     )
     return d
@@ -685,12 +697,17 @@ class MusicService:
         max_duration_sec: int = 600,
         max_cache_bytes: int = 250 * 1024 * 1024,
         search_ttl_sec: int = 600,
+        youtube_api_key: str | None = None,
     ) -> None:
         self.download_dir = download_dir
         self.max_duration_sec = max_duration_sec
         self.max_cache_bytes = max_cache_bytes
         self.search_ttl_sec = search_ttl_sec
+        self.youtube_api_key = (
+            os.getenv("YOUTUBE_API_KEY", "") if youtube_api_key is None else youtube_api_key
+        ).strip()
         self._search_cache: dict[tuple[str, int], tuple[float, list[TrackRecord]]] = {}
+        self._yt_api_cache: dict[str, tuple[float, list[TrackRecord]]] = {}
         self._stream_cache: dict[tuple[str, str], tuple[str, float]] = {}
         self._probe_cache: dict[str, tuple[bool, float]] = {}
         self._download_locks: dict[str, asyncio.Lock] = {}
@@ -708,6 +725,9 @@ class MusicService:
         self.cache_hits: int = 0
         self.enable_youtube: bool = True
         self.enable_soundcloud: bool = True
+
+    def has_youtube_cookies(self) -> bool:
+        return _has_yt_cookies()
 
     def record_diag(self, event: dict[str, Any]) -> None:
         entry = {"ts": int(time.time()), **event}
@@ -1097,18 +1117,127 @@ class MusicService:
         ranked_tracks = [t for _, t in verified_full]
 
         # Probe top SoundCloud candidates in parallel to strip Go+ 30s-snippet traps & dead 404 URLs BEFORE showing them.
-        sc_top = [t for t in ranked_tracks[:8] if t.track_id.startswith("sc_")][:5]
+        sc_top = [t for _, t in verified_full[:10] if t.track_id.startswith("sc_")][:5]
         sc_ok_map: dict[str, bool] = {}
         if sc_top:
             with ThreadPoolExecutor(max_workers=len(sc_top)) as pool_p:
                 for trk, ok in zip(sc_top, pool_p.map(self._probe_sc_playable_sync, sc_top)):
                     sc_ok_map[trk.track_id] = ok
 
-        full_list = [t for t in ranked_tracks if sc_ok_map.get(t.track_id, True)][:limit]
+        open_verified = [(sc, t) for sc, t in verified_full if sc_ok_map.get(t.track_id, True)]
+
+        # Official YouTube Data API v3 fallback ONLY when open-audio lacks clean matches & no server cookies are set.
+        if (
+            self.enable_youtube
+            and self.youtube_api_key
+            and not _has_yt_cookies()
+            and (len(open_verified) < 2 or not any(sc >= 10.0 for sc, _ in open_verified))
+        ):
+            yt_cands = self._search_youtube_api_sync(query, limit=min(6, limit))
+            for yt in yt_cands:
+                if yt.track_id in seen_ids:
+                    continue
+                ok, sc_score, _reason = self._verify_full_candidate(yt, query, canon_refs)
+                if ok:
+                    seen_ids.add(yt.track_id)
+                    # Keep open-audio background-playable tracks prioritized ahead of YouTube IFrame fallback
+                    capped_score = min(9.8, sc_score) if len(open_verified) > 0 else sc_score
+                    open_verified.append((capped_score, _enrich_from_ref(yt)))
+
+        open_verified.sort(key=lambda pair: pair[0], reverse=True)
+        full_list = [t for _, t in open_verified][:limit]
         return {
             "results": full_list,
             "full_count": len(full_list),
         }
+
+    def _search_youtube_api_sync(self, query: str, limit: int = 6) -> list[TrackRecord]:
+        """Search official YouTube Data API v3 (embeddable videos with verified durations, cached 6h)."""
+        if not self.enable_youtube or not self.youtube_api_key:
+            return []
+        norm_key = " ".join(_clean_tokens(query)) or query.lower().strip()
+        now = time.monotonic()
+        cached = self._yt_api_cache.get(norm_key)
+        if cached and now - cached[0] < 21600.0:
+            self.cache_hits += 1
+            return list(cached[1])
+
+        self.provider_stats["youtube"]["calls"] += 1
+        out: list[TrackRecord] = []
+        try:
+            search_params = urllib.parse.urlencode(
+                {
+                    "part": "snippet",
+                    "type": "video",
+                    "videoEmbeddable": "true",
+                    "maxResults": str(max(4, min(6, limit))),
+                    "q": query,
+                    "key": self.youtube_api_key,
+                }
+            )
+            req = urllib.request.Request(
+                f"https://www.googleapis.com/youtube/v3/search?{search_params}",
+                headers={"User-Agent": "MusicByRelax/5.2"},
+            )
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                search_data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            vids = [
+                str((item.get("id") or {}).get("videoId") or "").strip()
+                for item in (search_data.get("items") or [])
+                if (item.get("id") or {}).get("videoId")
+            ]
+            if not vids:
+                self._yt_api_cache[norm_key] = (now, [])
+                return []
+
+            vid_params = urllib.parse.urlencode(
+                {
+                    "part": "snippet,contentDetails,status",
+                    "id": ",".join(vids),
+                    "key": self.youtube_api_key,
+                }
+            )
+            vreq = urllib.request.Request(
+                f"https://www.googleapis.com/youtube/v3/videos?{vid_params}",
+                headers={"User-Agent": "MusicByRelax/5.2"},
+            )
+            with urllib.request.urlopen(vreq, timeout=8) as vresp:
+                vid_data = json.loads(vresp.read().decode("utf-8", errors="replace"))
+            for item in vid_data.get("items") or []:
+                vid = str(item.get("id") or "").strip()
+                snippet = item.get("snippet") or {}
+                cdetails = item.get("contentDetails") or {}
+                status = item.get("status") or {}
+                if not vid or not status.get("embeddable", True) or status.get("privacyStatus") not in (None, "public"):
+                    continue
+                dur = _parse_iso8601_duration(str(cdetails.get("duration") or ""))
+                if dur < 45 or dur > self.max_duration_sec:
+                    continue
+                title = html.unescape(str(snippet.get("title") or "")).strip()
+                channel = html.unescape(str(snippet.get("channelTitle") or "YouTube Music")).strip()
+                if channel.endswith(" - Topic"):
+                    channel = channel[:-8].strip()
+                thumbs = snippet.get("thumbnails") or {}
+                thumb = str(
+                    ((thumbs.get("high") or thumbs.get("medium") or thumbs.get("default") or {}).get("url") or "")
+                ).strip()
+                out.append(
+                    TrackRecord(
+                        track_id=f"yt_{vid}",
+                        title=title,
+                        artist=channel or "YouTube Music",
+                        album="",
+                        duration=dur,
+                        webpage_url=f"https://www.youtube.com/watch?v={vid}",
+                        thumbnail=thumb,
+                    )
+                )
+            if len(self._yt_api_cache) > 512:
+                self._yt_api_cache.clear()
+            self._yt_api_cache[norm_key] = (now, list(out))
+        except Exception:
+            self.provider_stats["youtube"]["errors"] += 1
+        return out
 
     def _probe_sc_playable_sync(self, track: TrackRecord) -> bool:
         """Verify SoundCloud candidate resolves to a real full-length (>45s) playable stream rather than a Go+ 30s snippet."""
@@ -1693,7 +1822,7 @@ class MusicService:
                         if ok:
                             collected.append(trk)
 
-        # 3. YouTube Mix only if cookies configured (so Up Next doesn't queue blocked tracks)
+        # 3. YouTube Mix if cookies configured, OR YouTube Data API v3 fallback if open-audio found nothing
         vid = extract_youtube_id(seed_track.webpage_url)
         if self.enable_youtube and _has_yt_cookies() and vid:
             self.api_calls += 1
@@ -1707,6 +1836,8 @@ class MusicService:
                             collected.append(t)
             except Exception:
                 pass
+        elif self.enable_youtube and self.youtube_api_key and not collected and (artist_q or primary_q):
+            collected.extend(self._search_youtube_api_sync(f"{artist_q or primary_q} song", limit=5))
 
         return collected
 

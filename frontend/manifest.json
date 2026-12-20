@@ -1,0 +1,19 @@
+{
+  "name": "Music by Relax",
+  "short_name": "MusicByRelax",
+  "description": "Music by Relax — Background Audio Player, Playlists, Equalizer & Lyrics",
+  "start_url": "/app",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#09090f",
+  "theme_color": "#7c3aed",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
