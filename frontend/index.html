@@ -454,8 +454,8 @@
         <div class="sec-head" style="margin-top:8px"><h2>Quick &amp; Recent Searches</h2></div>
         <div id="recent-searches" class="chips"></div>
         <div class="chips" style="margin-top:-2px">
-          <button type="button" id="search-filter-all" class="chip glass active">All Sources</button>
-          <button type="button" id="search-filter-audio" class="chip glass">Audio Only (Low Data)</button>
+          <button type="button" id="search-filter-audio" class="chip glass active" aria-pressed="true">Audio Only</button>
+          <button type="button" id="search-filter-all" class="chip glass" aria-pressed="false">Include Videos</button>
         </div>
         <div id="search-skeleton" class="list" hidden><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>
         <div id="search-results" class="list"></div>
@@ -539,8 +539,8 @@
         </div>
 
         <div class="mini-tools-row">
-          <button id="bg-tg-btn" type="button" class="btn-pill glass" style="font-size:11px;padding:8px 6px" title="Send audio file to Telegram native background player">
-            <span class="material-symbols-outlined" style="font-size:16px">headphones</span>TG BG
+          <button id="bg-tg-btn" type="button" class="btn-pill glass" style="font-size:11px;padding:8px 6px" title="Send this track to your bot chat for lock-screen playback">
+            <span class="material-symbols-outlined" style="font-size:16px">headphones</span>Lock Screen
           </button>
           <button id="lyrics-btn" type="button" class="btn-pill glass" style="font-size:11px;padding:8px 6px" title="Synced lyrics">
             <span class="material-symbols-outlined" style="font-size:16px">lyrics</span>Lyrics
@@ -879,7 +879,7 @@
         "<circle cx='200' cy='200' r='22' fill='#d2bbff'/></svg>"
       );
 
-      const APP_BUILD = "v5.5";
+      const APP_BUILD = "v5.5-audio";
       const SILENT_WAV = "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
       const QUALITY_NAMES = { high: "Best Stream (M4A/MP3)", medium: "Standard (<=128 kbps)", low: "Data Saver (<=64 kbps)" };
       const audio = document.getElementById("audio");
@@ -915,7 +915,7 @@
         audioUnlocked: false,
         diagEntries: [],
         activeTab: "home",
-        searchAudioOnly: false,
+        searchAudioOnly: localStorage.getItem("mbr_search_audio_only") !== "0",
         libFilter: "",
         playbackRate: 1,
         sleepMode: "off",
@@ -990,6 +990,11 @@
 
       function engineMode(track = state.currentTrack) {
         return (track && track.playback_mode === "youtube_iframe") ? "youtube_iframe" : "audio";
+      }
+
+      function supportsAudioOnly(track) {
+        return Boolean(track && engineMode(track) === "audio" && track.provider !== "youtube"
+          && !track.track_id?.startsWith("yt_") && track.supports_background !== false);
       }
 
       function stopYtPoll() {
@@ -1397,12 +1402,16 @@
       }
 
       function renderSearchResults() {
+        const audioFilter = document.getElementById("search-filter-audio");
+        const videoFilter = document.getElementById("search-filter-all");
+        audioFilter.classList.toggle("active", state.searchAudioOnly);
+        videoFilter.classList.toggle("active", !state.searchAudioOnly);
+        audioFilter.setAttribute("aria-pressed", String(state.searchAudioOnly));
+        videoFilter.setAttribute("aria-pressed", String(!state.searchAudioOnly));
         const out = document.getElementById("search-results");
         out.innerHTML = "";
         const rawItems = state.lastSearchResults;
-        const items = state.searchAudioOnly
-          ? rawItems.filter(t => engineMode(t) === "audio")
-          : rawItems;
+        const items = state.searchAudioOnly ? rawItems.filter(supportsAudioOnly) : rawItems;
 
         if (!items.length) {
           if (document.getElementById("search-input").value.trim()) {
@@ -1410,7 +1419,7 @@
             box.className = "card glass";
             box.style.cssText = "text-align:center;color:var(--muted);display:flex;flex-direction:column;gap:10px;align-items:center";
             box.innerHTML = (state.searchAudioOnly && rawItems.length)
-              ? `<strong style="color:var(--text)">No audio-only version found.</strong><span style="font-size:12px">Tap "All Sources" to show the YouTube video player fallback.</span>`
+              ? `<strong style="color:var(--text)">No full-length audio found.</strong><span style="font-size:12px">Try searching with the artist name or a different track.</span>`
               : `<strong style="color:var(--text)">Full song unavailable.</strong><span style="font-size:12px">No verified full-length stream matched this exact recording.</span>`;
             out.appendChild(box);
           } else {
@@ -1438,7 +1447,7 @@
         document.getElementById("quality-label").textContent = qLabel;
         document.getElementById("np-quality-badge").textContent = isYtMode ? "YouTube Video • Uses video data • Keep screen on" : `${qLabel}${badgeExtra}`;
         const bgTgBtn = document.getElementById("bg-tg-btn");
-        if (bgTgBtn) bgTgBtn.hidden = !state.currentTrack || isYtMode;
+        if (bgTgBtn) bgTgBtn.hidden = !supportsAudioOnly(state.currentTrack) || !state.features.send_to_chat;
         document.getElementById("desk-quality-note").textContent = `Active tier: ${qLabel}`;
         document.querySelectorAll(".qual-btn").forEach(b => b.classList.toggle("active", b.dataset.q === state.prefs.quality));
         document.getElementById("shuffle-btn").classList.toggle("active", state.prefs.shuffle);
@@ -2187,13 +2196,16 @@
         renderAll();
         showToast("Saved to " + name);
       };
-      document.getElementById("bg-tg-btn").onclick = async () => {
-        if (!state.currentTrack || engineMode(state.currentTrack) !== "audio") return;
-        showToast("Sending audio to Telegram native player...");
+      document.getElementById("bg-tg-btn").onclick = async (event) => {
+        if (!supportsAudioOnly(state.currentTrack) || !state.features.send_to_chat) return;
+        const button = event.currentTarget;
+        button.disabled = true;
+        showToast("Sending the track to your bot chat...");
         try {
           await api("/api/me/send/" + state.currentTrack.track_id, { method: "POST" });
-          showToast("Sent! Play from Telegram chat for lock-screen audio.");
+          showToast("Open your bot chat and play the sent track for lock-screen audio.");
         } catch (err) { showToast(err.message); }
+        finally { button.disabled = false; }
       };
       document.getElementById("sleep-btn").onclick = cycleSleepTimer;
       document.getElementById("eq-btn").onclick = () => { renderEqSheet(); document.getElementById("eq-sheet").hidden = false; };
@@ -2215,18 +2227,14 @@
         const rates = [1, 1.25, 1.5, 0.75];
         applyPlaybackSpeed(rates[(rates.indexOf(state.playbackRate) + 1) % rates.length]);
       };
-      document.getElementById("search-filter-all").onclick = () => {
-        state.searchAudioOnly = false;
-        document.getElementById("search-filter-all").classList.add("active");
-        document.getElementById("search-filter-audio").classList.remove("active");
+      function setAudioSearchFilter(audioOnly) {
+        state.searchAudioOnly = audioOnly;
+        localStorage.setItem("mbr_search_audio_only", audioOnly ? "1" : "0");
         renderSearchResults();
-      };
-      document.getElementById("search-filter-audio").onclick = () => {
-        state.searchAudioOnly = true;
-        document.getElementById("search-filter-audio").classList.add("active");
-        document.getElementById("search-filter-all").classList.remove("active");
-        renderSearchResults();
-      };
+      }
+      document.getElementById("search-filter-all").onclick = () => setAudioSearchFilter(false);
+      document.getElementById("search-filter-audio").onclick = () => setAudioSearchFilter(true);
+      renderSearchResults();
       document.getElementById("lib-filter-input").oninput = (e) => {
         state.libFilter = e.target.value || "";
         renderAll();
