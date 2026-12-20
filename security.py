@@ -193,6 +193,45 @@ def verify_owner_session_token(
     return user_id
 
 
+def create_user_session_token(
+    user_id: int,
+    bot_token: str,
+    secret: str = "",
+    ttl_seconds: int = 86400 * 7,
+    now_ts: int | None = None,
+) -> str:
+    """Create a scoped standalone PWA session token (NEVER valid for Owner Console)."""
+    exp = (now_ts if now_ts is not None else int(time.time())) + ttl_seconds
+    jti = secrets.token_hex(6)
+    payload = f"pwa:{user_id}:{exp}:{jti}"
+    sig = hmac.new(_derive_stream_key(bot_token, secret), payload.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
+    return f"{user_id}.{exp}.{jti}.{sig}"
+
+
+def verify_user_session_token(
+    token: str,
+    bot_token: str,
+    secret: str = "",
+    now_ts: int | None = None,
+) -> int:
+    """Validate a standalone PWA user session token signature and expiry."""
+    parts = (token or "").split(".")
+    if len(parts) != 4 or not parts[0].isdigit() or not parts[1].isdigit():
+        raise ValueError("Invalid app session token.")
+    user_id = int(parts[0])
+    if user_id <= 0:
+        raise ValueError("Invalid app session user.")
+    exp = int(parts[1])
+    current = now_ts if now_ts is not None else int(time.time())
+    if current > exp:
+        raise ValueError("App session expired. Please reopen from Telegram.")
+    payload = f"pwa:{user_id}:{exp}:{parts[2]}"
+    expected = hmac.new(_derive_stream_key(bot_token, secret), payload.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
+    if not hmac.compare_digest(expected, parts[3]):
+        raise ValueError("App session signature mismatch.")
+    return user_id
+
+
 class SlidingWindowRateLimiter:
     """In-memory per-user sliding-window rate limiter."""
 

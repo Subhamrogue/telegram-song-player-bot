@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
@@ -16,9 +19,11 @@ from security import (
     VerifiedTelegramUser,
     create_owner_session_token,
     create_stream_token,
+    create_user_session_token,
     verify_owner_session_token,
     verify_stream_token,
     verify_telegram_init_data,
+    verify_user_session_token,
 )
 from storage import MusicDatabase, TrackRecord
 
@@ -402,7 +407,7 @@ def create_player_app(
         if origin and (not allowed_origins or origin in allowed_origins):
             resp.headers["Access-Control-Allow-Origin"] = origin
             resp.headers["Vary"] = "Origin"
-        resp.headers["Access-Control-Allow-Headers"] = "Content-Type, X-Telegram-Init-Data, X-Owner-Session"
+        resp.headers["Access-Control-Allow-Headers"] = "Content-Type, X-Telegram-Init-Data, X-Owner-Session, X-App-Session"
         resp.headers["Access-Control-Allow-Methods"] = "GET, POST, DELETE, OPTIONS"
         resp.headers["X-Content-Type-Options"] = "nosniff"
         resp.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
@@ -412,18 +417,46 @@ def create_player_app(
         return resp
 
     app = web.Application(middlewares=[security_headers_middleware])
+    lyrics_cache: dict[str, tuple[float, dict[str, Any]]] = {}
 
-    async def _auth_user(request: web.Request, *, require_owner: bool = False) -> VerifiedTelegramUser:
+    async def _auth_user(
+        request: web.Request,
+        *,
+        require_owner: bool = False,
+        allow_pwa_session: bool = True,
+    ) -> VerifiedTelegramUser:
         init_data = request.headers.get("X-Telegram-Init-Data", "") or request.query.get("initData", "")
-        try:
-            tg_user = verify_telegram_init_data(init_data, bot_token)
-        except ValueError as exc:
+        pwa_tok = request.headers.get("X-App-Session", "").strip() or request.query.get("session", "").strip()
+        if init_data:
+            try:
+                tg_user = verify_telegram_init_data(init_data, bot_token)
+            except ValueError as exc:
+                raise web.HTTPUnauthorized(
+                    text='{"error":"' + str(exc).replace('"', "'") + '"}',
+                    content_type="application/json",
+                ) from exc
+            prefs = await db.ensure_user(tg_user.user_id, tg_user.username, tg_user.first_name)
+        elif allow_pwa_session and not require_owner and pwa_tok:
+            try:
+                uid = verify_user_session_token(pwa_tok, bot_token, stream_secret)
+            except ValueError as exc:
+                raise web.HTTPUnauthorized(
+                    text='{"error":"' + str(exc).replace('"', "'") + '"}',
+                    content_type="application/json",
+                ) from exc
+            prefs = await db.ensure_user(uid, "", "")
+            tg_user = VerifiedTelegramUser(
+                user_id=uid,
+                username="",
+                first_name="Listener",
+                auth_date=int(time.time()),
+            )
+        else:
             raise web.HTTPUnauthorized(
-                text='{"error":"' + str(exc).replace('"', "'") + '"}',
+                text='{"error":"Missing Telegram initData."}',
                 content_type="application/json",
-            ) from exc
+            )
 
-        prefs = await db.ensure_user(tg_user.user_id, tg_user.username, tg_user.first_name)
         is_owner = tg_user.user_id in owner_ids
 
         if prefs.is_banned and not is_owner:
@@ -483,6 +516,77 @@ def create_player_app(
 
     async def handle_app_page(request: web.Request) -> web.Response:
         return web.FileResponse(FRONTEND_DIR / "index.html")
+
+    async def handle_manifest(request: web.Request) -> web.Response:
+        return web.FileResponse(FRONTEND_DIR / "manifest.json", headers={"Content-Type": "application/manifest+json"})
+
+    async def handle_sw(request: web.Request) -> web.Response:
+        return web.FileResponse(FRONTEND_DIR / "sw.js", headers={"Content-Type": "application/javascript", "Service-Worker-Allowed": "/"})
+
+    async def handle_icon(request: web.Request) -> web.Response:
+        return web.FileResponse(FRONTEND_DIR / "icon.svg", headers={"Content-Type": "image/svg+xml"})
+
+    async def handle_pwa_link(request: web.Request) -> web.Response:
+        user = await _auth_user(request, allow_pwa_session=False)
+        tok = create_user_session_token(user.user_id, bot_token, stream_secret, ttl_seconds=86400 * 7)
+        scheme = request.headers.get("X-Forwarded-Proto") or request.scheme
+        base = f"{scheme}://{request.host}"
+        return web.json_response({"url": f"{base}/app?session={tok}", "token": tok, "expires_in_sec": 86400 * 7})
+
+    def _fetch_lrclib_sync(title: str, artist: str, duration: int) -> dict[str, Any]:
+        clean_t = title.split("|")[0].split("(")[0].split("[")[0].strip()
+        clean_a = artist.split(",")[0].split("&")[0].split("feat")[0].strip()
+        if clean_a.lower() in ("unknown artist", "youtube music"):
+            clean_a = ""
+        try:
+            if clean_t and clean_a:
+                params: dict[str, str] = {"track_name": clean_t, "artist_name": clean_a}
+                if duration > 0:
+                    params["duration"] = str(int(duration))
+                url = "https://lrclib.net/api/get?" + urllib.parse.urlencode(params)
+                req = urllib.request.Request(url, headers={"User-Agent": "MusicByRelax/5.4"})
+                with urllib.request.urlopen(req, timeout=6) as resp:
+                    data = json.loads(resp.read().decode("utf-8", errors="replace"))
+                    synced = str(data.get("syncedLyrics") or "")
+                    plain = str(data.get("plainLyrics") or "")
+                    if synced or plain:
+                        return {"found": True, "synced": synced, "plain": plain, "source": "lrclib.net"}
+        except Exception:
+            pass
+        try:
+            q = f"{clean_t} {clean_a}".strip() or title.strip()
+            surl = "https://lrclib.net/api/search?" + urllib.parse.urlencode({"q": q})
+            req = urllib.request.Request(surl, headers={"User-Agent": "MusicByRelax/5.4"})
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                items = json.loads(resp.read().decode("utf-8", errors="replace"))
+            if isinstance(items, list):
+                for item in items[:3]:
+                    synced = str(item.get("syncedLyrics") or "")
+                    plain = str(item.get("plainLyrics") or "")
+                    if synced or plain:
+                        return {"found": True, "synced": synced, "plain": plain, "source": "lrclib.net"}
+        except Exception:
+            pass
+        return {"found": False, "synced": "", "plain": "", "source": "lrclib.net"}
+
+    async def handle_me_lyrics(request: web.Request) -> web.Response:
+        await _auth_user(request)
+        title = request.query.get("title", "").strip()
+        artist = request.query.get("artist", "").strip()
+        raw_dur = request.query.get("duration", "0").strip()
+        dur = int(float(raw_dur)) if raw_dur.replace(".", "", 1).isdigit() else 0
+        if not title:
+            return web.json_response({"error": "Missing title."}, status=400)
+        ck = f"{title.lower()}|{artist.lower()}|{dur // 5}"
+        now = time.monotonic()
+        cached = lyrics_cache.get(ck)
+        if cached and now - cached[0] < 21600.0:
+            return web.json_response(cached[1])
+        result = await asyncio.to_thread(_fetch_lrclib_sync, title, artist, dur)
+        if len(lyrics_cache) > 256:
+            lyrics_cache.clear()
+        lyrics_cache[ck] = (now, result)
+        return web.json_response(result)
 
     async def handle_owner_page(request: web.Request) -> web.Response:
         return web.FileResponse(FRONTEND_DIR / "owner.html")
@@ -972,10 +1076,15 @@ def create_player_app(
     app.router.add_get("/health", handle_health)
     app.router.add_get("/favicon.ico", handle_favicon)
     app.router.add_get("/app", handle_app_page)
+    app.router.add_get("/manifest.json", handle_manifest)
+    app.router.add_get("/sw.js", handle_sw)
+    app.router.add_get("/icon.svg", handle_icon)
     app.router.add_get("/player/{chat_id}", handle_app_page)
     app.router.add_get("/owner", handle_owner_page)
 
     app.router.add_get("/api/me/state", handle_me_state)
+    app.router.add_post("/api/me/pwa-link", handle_pwa_link)
+    app.router.add_get("/api/me/lyrics", handle_me_lyrics)
     app.router.add_get("/api/me/home", handle_me_home)
     app.router.add_get("/api/me/search", handle_me_search)
     app.router.add_post("/api/me/play", handle_me_play)

@@ -3,7 +3,12 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>Music by Relax — Telegram Music Player</title>
+  <title>Music by Relax — Background Music Player</title>
+  <meta name="theme-color" content="#7c3aed" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Spline+Sans+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
   <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@200..600,0..1&display=block" rel="stylesheet" />
@@ -204,7 +209,19 @@
       background: rgba(251, 191, 36, 0.18); color: #fcd34d;
     }
     .mini-tools-row {
-      display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin-bottom: 12px;
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 12px;
+    }
+    .eq-band-row {
+      display: grid; grid-template-columns: 48px 1fr 44px; align-items: center; gap: 10px; font-size: 12px;
+    }
+    .lyrics-box {
+      display: flex; flex-direction: column; gap: 8px; max-height: 55vh; overflow-y: auto; padding: 6px 2px;
+    }
+    .lyric-line {
+      font-size: 15px; line-height: 1.45; color: var(--dim); transition: color 0.15s ease; padding: 2px 6px; border-radius: 8px;
+    }
+    .lyric-line.active {
+      color: #fff; font-weight: 700; background: rgba(124, 58, 237, 0.24);
     }
     .row-actions { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
     .mini-btn {
@@ -413,6 +430,8 @@
 
         <div class="sec-head"><h2>Discover &amp; Artists</h2></div>
         <div id="home-artists" class="chips"></div>
+        <div class="sec-head" style="margin-top:6px"><h2>Languages &amp; Moods</h2></div>
+        <div id="home-moods" class="chips"></div>
 
         <div class="sec-head">
           <h2>Recommended For You</h2>
@@ -520,14 +539,25 @@
         </div>
 
         <div class="mini-tools-row">
-          <button id="bg-tg-btn" type="button" class="btn-pill glass" style="font-size:12px;padding:8px 8px" title="Play audio file in Telegram native background player">
+          <button id="bg-tg-btn" type="button" class="btn-pill glass" style="font-size:11px;padding:8px 6px" title="Send audio file to Telegram native background player">
             <span class="material-symbols-outlined" style="font-size:16px">headphones</span>TG BG
           </button>
-          <button id="sleep-btn" type="button" class="btn-pill glass" style="font-size:12px;padding:8px 8px" title="Sleep timer">
+          <button id="lyrics-btn" type="button" class="btn-pill glass" style="font-size:11px;padding:8px 6px" title="Synced lyrics">
+            <span class="material-symbols-outlined" style="font-size:16px">lyrics</span>Lyrics
+          </button>
+          <button id="eq-btn" type="button" class="btn-pill glass" style="font-size:11px;padding:8px 6px" title="5-band Equalizer">
+            <span class="material-symbols-outlined" style="font-size:16px">equalizer</span>EQ
+          </button>
+          <button id="sleep-btn" type="button" class="btn-pill glass" style="font-size:11px;padding:8px 6px" title="Sleep timer">
             <span class="material-symbols-outlined" style="font-size:16px">bedtime</span><span id="sleep-label">Sleep</span>
           </button>
-          <button id="speed-btn" type="button" class="btn-pill glass" style="font-size:12px;padding:8px 8px" title="Playback speed">
-            <span class="material-symbols-outlined" style="font-size:16px">speed</span><span id="speed-label">1x</span>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px">
+          <button id="speed-btn" type="button" class="btn-pill glass" style="font-size:12px;padding:8px 10px" title="Playback speed">
+            <span class="material-symbols-outlined" style="font-size:16px">speed</span>Speed: <span id="speed-label">1x</span>
+          </button>
+          <button id="np-bg-app-btn" type="button" class="btn-pill soft" style="font-size:12px;padding:8px 10px" title="Open standalone PWA for screen-off background playback (no chat message)">
+            <span class="material-symbols-outlined" style="font-size:16px">open_in_new</span>BG App
           </button>
         </div>
 
@@ -659,6 +689,14 @@
         </div>
 
         <div class="setting-row glass">
+          <div><strong>Background App (Screen-Off Mode)</strong><div style="font-size:12px;color:var(--dim)">Opens standalone PWA in browser — zero chat messages sent</div></div>
+          <button id="open-pwa-btn" type="button" class="btn-pill primary">Open</button>
+        </div>
+        <div class="setting-row glass" id="install-pwa-row" hidden>
+          <div><strong>Install Music by Relax</strong><div style="font-size:12px;color:var(--dim)">Add to Home Screen for app-like background playback</div></div>
+          <button id="install-pwa-btn" type="button" class="btn-pill soft">Install</button>
+        </div>
+        <div class="setting-row glass">
           <div><strong>Autoplay Radio</strong><div style="font-size:12px;color:var(--dim)">Continue with related tracks automatically</div></div>
           <button id="autoplay-toggle-btn" type="button" class="btn-pill">ON</button>
         </div>
@@ -712,6 +750,34 @@
       <button type="button" id="send-inline-picker-btn" class="btn-pill soft" style="padding:12px">
         <span class="material-symbols-outlined">share</span>Choose Telegram Chat / Group
       </button>
+    </div>
+  </div>
+
+  <!-- EQUALIZER GLASS SHEET -->
+  <div id="eq-sheet" class="sheet-backdrop" hidden>
+    <div class="sheet-panel">
+      <div style="width:40px;height:4px;border-radius:999px;background:var(--dim);margin:0 auto"></div>
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <strong style="font-size:16px">5-Band Equalizer</strong>
+        <button type="button" id="close-eq-sheet" class="mini-btn"><span class="material-symbols-outlined">close</span></button>
+      </div>
+      <div style="font-size:11px;color:var(--dim)">Applies to Audio-mode tracks (Audius, SoundCloud, Hearthis, Archive).</div>
+      <div id="eq-presets" class="chips" style="margin-bottom:4px"></div>
+      <div id="eq-bands" style="display:flex;flex-direction:column;gap:10px"></div>
+    </div>
+  </div>
+
+  <!-- LYRICS GLASS SHEET -->
+  <div id="lyrics-sheet" class="sheet-backdrop" hidden>
+    <div class="sheet-panel">
+      <div style="width:40px;height:4px;border-radius:999px;background:var(--dim);margin:0 auto"></div>
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <strong style="font-size:16px">Lyrics</strong>
+        <button type="button" id="close-lyrics-sheet" class="mini-btn"><span class="material-symbols-outlined">close</span></button>
+      </div>
+      <div id="lyrics-track-label" style="font-size:12px;color:var(--muted)"></div>
+      <div id="lyrics-body" class="lyrics-box"></div>
+      <div style="font-size:10px;color:var(--dim);text-align:right">Source: lrclib.net</div>
     </div>
   </div>
 
@@ -774,11 +840,35 @@
     (function () {
       const tg = window.Telegram && window.Telegram.WebApp;
       if (tg) { tg.ready(); tg.expand(); }
-      const urlInit = new URLSearchParams(location.search).get("initData") || "";
+      const urlParams = new URLSearchParams(location.search);
+      const urlInit = urlParams.get("initData") || "";
       const initData = (tg && tg.initData) || urlInit || sessionStorage.getItem("pw_init_data") || "";
       if (initData) {
         try { sessionStorage.setItem("pw_init_data", initData); } catch (_) {}
       }
+      const urlPwaSession = urlParams.get("session") || "";
+      if (urlPwaSession) {
+        try { localStorage.setItem("mbr_pwa_session", urlPwaSession); } catch (_) {}
+        try {
+          urlParams.delete("session");
+          const clean = location.pathname + (urlParams.toString() ? "?" + urlParams.toString() : "");
+          history.replaceState(null, "", clean);
+        } catch (_) {}
+      }
+      let pwaSession = urlPwaSession || "";
+      if (!pwaSession) {
+        try { pwaSession = localStorage.getItem("mbr_pwa_session") || ""; } catch (_) {}
+      }
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.register("/sw.js").catch(() => {});
+      }
+      let deferredInstallPrompt = null;
+      window.addEventListener("beforeinstallprompt", (e) => {
+        e.preventDefault();
+        deferredInstallPrompt = e;
+        const row = document.getElementById("install-pwa-row");
+        if (row) row.hidden = false;
+      });
       const FALLBACK_ART = "data:image/svg+xml;utf8," + encodeURIComponent(
         "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 400'>" +
         "<defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'>" +
@@ -789,7 +879,7 @@
         "<circle cx='200' cy='200' r='22' fill='#d2bbff'/></svg>"
       );
 
-      const APP_BUILD = "v5.3";
+      const APP_BUILD = "v5.4";
       const SILENT_WAV = "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
       const QUALITY_NAMES = { high: "Best Stream (M4A/MP3)", medium: "Standard (<=128 kbps)", low: "Data Saver (<=64 kbps)" };
       const audio = document.getElementById("audio");
@@ -1118,7 +1208,9 @@
       }
 
       async function api(path, opts = {}) {
-        const headers = Object.assign({}, opts.headers || {}, { "X-Telegram-Init-Data": initData });
+        const headers = Object.assign({}, opts.headers || {});
+        if (initData) headers["X-Telegram-Init-Data"] = initData;
+        else if (pwaSession) headers["X-App-Session"] = pwaSession;
         if (opts.body && typeof opts.body === "object") {
           headers["Content-Type"] = "application/json";
           opts.body = JSON.stringify(opts.body);
@@ -1552,12 +1644,16 @@
       }
 
       async function bootstrap() {
-        if (!initData) {
+        if (!initData && !pwaSession) {
           const w = document.getElementById("auth-warning");
-          w.textContent = "Open Music by Relax inside @Dudamusicbot on Telegram to connect your account.";
+          w.textContent = "Open Music by Relax inside @Dudamusicbot on Telegram (or tap BG App inside Telegram to connect this browser).";
           w.hidden = false;
           return;
         }
+        const bgBtn = document.getElementById("np-bg-app-btn");
+        if (bgBtn && !initData) bgBtn.hidden = true;
+        const openPwaBtn = document.getElementById("open-pwa-btn");
+        if (openPwaBtn && !initData) openPwaBtn.parentElement.hidden = true;
         try {
           const data = await api("/api/me/state");
           const pos = (data.session && data.session.position_sec) ? data.session.position_sec : 0;
@@ -1570,6 +1666,206 @@
           }
           await loadHome();
         } catch (err) { showToast(err.message); }
+      }
+
+      async function openBackgroundPwa() {
+        if (!initData) {
+          if (deferredInstallPrompt) {
+            deferredInstallPrompt.prompt();
+            return;
+          }
+          showToast("Already in standalone browser mode! Add to Home Screen from browser menu.");
+          return;
+        }
+        try {
+          const data = await api("/api/me/pwa-link", { method: "POST" });
+          if (tg && typeof tg.openLink === "function") {
+            tg.openLink(data.url);
+          } else {
+            window.open(data.url, "_blank", "noopener");
+          }
+          showToast("Opened Background App in browser");
+        } catch (err) { showToast(err.message); }
+      }
+
+      const EQ_FREQS = [60, 230, 910, 3600, 14000];
+      const EQ_LABELS = ["60Hz", "230Hz", "910Hz", "3.6kHz", "14kHz"];
+      const EQ_PRESETS = {
+        Flat: [0, 0, 0, 0, 0],
+        "Bass Boost": [6, 4, 0, 0, 1],
+        Vocal: [-2, 0, 4, 3, 0],
+        Treble: [0, 0, 1, 4, 6],
+        Pop: [-1, 2, 4, 2, -1],
+        Rock: [4, 2, -1, 2, 4],
+        "Lo-Fi": [3, 2, -1, -3, -4],
+      };
+      let eqCtx = null;
+      let eqFilters = [];
+      let eqGains = [0, 0, 0, 0, 0];
+      try {
+        const savedEq = JSON.parse(localStorage.getItem("mbr_eq_gains") || "null");
+        if (Array.isArray(savedEq) && savedEq.length === 5) eqGains = savedEq.map(v => Math.max(-12, Math.min(12, Number(v) || 0)));
+      } catch (_) {}
+
+      function ensureEqNodes() {
+        if (eqCtx) {
+          if (eqCtx.state === "suspended") eqCtx.resume().catch(() => {});
+          return;
+        }
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        try {
+          eqCtx = new AudioCtx();
+          const src = eqCtx.createMediaElementSource(audio);
+          eqFilters = EQ_FREQS.map((freq, i) => {
+            const f = eqCtx.createBiquadFilter();
+            f.type = i === 0 ? "lowshelf" : (i === EQ_FREQS.length - 1 ? "highshelf" : "peaking");
+            f.frequency.value = freq;
+            f.Q.value = 1.0;
+            f.gain.value = eqGains[i];
+            return f;
+          });
+          src.connect(eqFilters[0]);
+          for (let i = 0; i < eqFilters.length - 1; i++) eqFilters[i].connect(eqFilters[i + 1]);
+          eqFilters[eqFilters.length - 1].connect(eqCtx.destination);
+        } catch (_) { eqCtx = null; }
+      }
+
+      function applyEqGains(nextGains) {
+        eqGains = nextGains.slice(0, 5);
+        try { localStorage.setItem("mbr_eq_gains", JSON.stringify(eqGains)); } catch (_) {}
+        ensureEqNodes();
+        eqFilters.forEach((f, i) => { f.gain.value = eqGains[i]; });
+      }
+
+      function renderEqSheet() {
+        const prEl = document.getElementById("eq-presets");
+        const bdEl = document.getElementById("eq-bands");
+        if (!prEl || !bdEl) return;
+        prEl.innerHTML = "";
+        Object.keys(EQ_PRESETS).forEach(name => {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "chip glass";
+          b.textContent = name;
+          b.onclick = () => {
+            applyEqGains(EQ_PRESETS[name]);
+            renderEqSheet();
+          };
+          prEl.appendChild(b);
+        });
+        bdEl.innerHTML = "";
+        EQ_LABELS.forEach((lbl, i) => {
+          const row = document.createElement("div");
+          row.className = "eq-band-row";
+          const lSpan = document.createElement("span");
+          lSpan.className = "mono";
+          lSpan.textContent = lbl;
+          const sl = document.createElement("input");
+          sl.type = "range";
+          sl.className = "slider";
+          sl.min = "-12";
+          sl.max = "12";
+          sl.step = "1";
+          sl.value = String(eqGains[i]);
+          sl.style.setProperty("--p", (((eqGains[i] + 12) / 24) * 100).toFixed(1) + "%");
+          const vSpan = document.createElement("span");
+          vSpan.className = "mono";
+          vSpan.style.textAlign = "right";
+          vSpan.textContent = (eqGains[i] > 0 ? "+" : "") + eqGains[i] + "dB";
+          sl.oninput = () => {
+            const val = Number(sl.value);
+            eqGains[i] = val;
+            sl.style.setProperty("--p", (((val + 12) / 24) * 100).toFixed(1) + "%");
+            vSpan.textContent = (val > 0 ? "+" : "") + val + "dB";
+            applyEqGains(eqGains);
+          };
+          row.appendChild(lSpan); row.appendChild(sl); row.appendChild(vSpan);
+          bdEl.appendChild(row);
+        });
+      }
+
+      let syncedLines = [];
+      let lyricsPoll = null;
+      function parseSyncedLyrics(lrc) {
+        const out = [];
+        String(lrc || "").split(/\r?\n/).forEach(raw => {
+          const m = raw.match(/^\[(\d+):(\d+(?:\.\d+)?)\]\s*(.*)$/);
+          if (m) out.push({ t: Number(m[1]) * 60 + Number(m[2]), text: m[3] || "♪" });
+        });
+        return out;
+      }
+
+      function highlightActiveLyric() {
+        if (!syncedLines.length) return;
+        const pos = getActivePos();
+        let activeIdx = -1;
+        for (let i = 0; i < syncedLines.length; i++) {
+          if (pos >= syncedLines[i].t) activeIdx = i;
+          else break;
+        }
+        document.querySelectorAll("#lyrics-body .lyric-line").forEach((el, idx) => {
+          el.classList.toggle("active", idx === activeIdx);
+          if (idx === activeIdx && !el._scrolled) {
+            el._scrolled = true;
+            try { el.scrollIntoView({ block: "center", behavior: "smooth" }); } catch (_) {}
+          } else if (idx !== activeIdx) {
+            el._scrolled = false;
+          }
+        });
+      }
+
+      async function openLyricsSheet() {
+        if (!state.currentTrack) return showToast("Play a track first");
+        const t = state.currentTrack;
+        document.getElementById("lyrics-track-label").textContent = `${t.title} — ${t.artist}`;
+        const body = document.getElementById("lyrics-body");
+        body.innerHTML = "";
+        const loading = document.createElement("div");
+        loading.className = "lyric-line";
+        loading.textContent = "Loading lyrics...";
+        body.appendChild(loading);
+        document.getElementById("lyrics-sheet").hidden = false;
+        syncedLines = [];
+        if (lyricsPoll) { clearInterval(lyricsPoll); lyricsPoll = null; }
+        try {
+          const q = new URLSearchParams({ title: t.title, artist: t.artist || "", duration: String(t.duration || 0) });
+          const data = await api("/api/me/lyrics?" + q.toString());
+          body.innerHTML = "";
+          if (!data.found) {
+            const none = document.createElement("div");
+            none.className = "lyric-line";
+            none.textContent = "No lyrics found for this song.";
+            body.appendChild(none);
+            return;
+          }
+          if (data.synced) {
+            syncedLines = parseSyncedLyrics(data.synced);
+            syncedLines.forEach(item => {
+              const p = document.createElement("div");
+              p.className = "lyric-line";
+              p.textContent = item.text;
+              p.onclick = () => seekActiveTo(item.t);
+              body.appendChild(p);
+            });
+            highlightActiveLyric();
+            lyricsPoll = setInterval(highlightActiveLyric, 500);
+          } else if (data.plain) {
+            data.plain.split(/\r?\n/).forEach(line => {
+              const p = document.createElement("div");
+              p.className = "lyric-line";
+              p.style.color = "var(--text)";
+              p.textContent = line || " ";
+              body.appendChild(p);
+            });
+          }
+        } catch (err) {
+          body.innerHTML = "";
+          const er = document.createElement("div");
+          er.className = "lyric-line";
+          er.textContent = "Could not load lyrics.";
+          body.appendChild(er);
+        }
       }
 
       async function loadHome() {
@@ -1586,6 +1882,16 @@
             c.onclick = () => { switchTab("search"); document.getElementById("search-input").value = a; runSearch(a); };
             artistsEl.appendChild(c);
           });
+          const moodsEl = document.getElementById("home-moods");
+          if (moodsEl) {
+            moodsEl.innerHTML = "";
+            ["Hindi", "Punjabi", "English", "Tamil", "Telugu", "Bengali", "Lofi & Chill", "Romantic", "Party", "90s Classics"].forEach(m => {
+              const c = document.createElement("button");
+              c.type = "button"; c.className = "chip glass"; c.textContent = m;
+              c.onclick = () => { switchTab("search"); document.getElementById("search-input").value = m; runSearch(m); };
+              moodsEl.appendChild(c);
+            });
+          }
           const recsEl = document.getElementById("home-recs");
           recsEl.innerHTML = "";
           const recs = data.recommendations || [];
@@ -1890,6 +2196,21 @@
         } catch (err) { showToast(err.message); }
       };
       document.getElementById("sleep-btn").onclick = cycleSleepTimer;
+      document.getElementById("eq-btn").onclick = () => { renderEqSheet(); document.getElementById("eq-sheet").hidden = false; };
+      document.getElementById("close-eq-sheet").onclick = () => { document.getElementById("eq-sheet").hidden = true; };
+      document.getElementById("lyrics-btn").onclick = openLyricsSheet;
+      document.getElementById("close-lyrics-sheet").onclick = () => {
+        document.getElementById("lyrics-sheet").hidden = true;
+        if (lyricsPoll) { clearInterval(lyricsPoll); lyricsPoll = null; }
+      };
+      document.getElementById("np-bg-app-btn").onclick = openBackgroundPwa;
+      document.getElementById("open-pwa-btn").onclick = openBackgroundPwa;
+      document.getElementById("install-pwa-btn").onclick = async () => {
+        if (!deferredInstallPrompt) return;
+        deferredInstallPrompt.prompt();
+        deferredInstallPrompt = null;
+        document.getElementById("install-pwa-row").hidden = true;
+      };
       document.getElementById("speed-btn").onclick = () => {
         const rates = [1, 1.25, 1.5, 0.75];
         applyPlaybackSpeed(rates[(rates.indexOf(state.playbackRate) + 1) % rates.length]);
