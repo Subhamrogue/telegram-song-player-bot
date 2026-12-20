@@ -82,6 +82,8 @@ class PlaybackController:
         return self._user_locks.setdefault(user_id, asyncio.Lock())
 
     def sign_stream_url(self, user_id: int, track_id: str, quality: str = "high") -> str:
+        if track_id.startswith("yt_") and not self.music.has_youtube_cookies():
+            return ""
         st = create_stream_token(user_id, track_id, self.bot_token, self.stream_secret)
         return f"/stream/{track_id}?st={st}&q={quality}"
 
@@ -319,6 +321,8 @@ class PlaybackController:
                 logger.debug("Background refill skipped: %s", exc)
 
     async def _warm_track(self, track: TrackRecord, quality: str) -> None:
+        if track.track_id.startswith("yt_") and not self.music.has_youtube_cookies():
+            return
         try:
             await self.music.ensure_downloaded(track, quality)
         except Exception as exc:
@@ -758,6 +762,8 @@ def create_player_app(
             return web.json_response({"error": "Track metadata not found."}, status=404)
 
         meta = enrich_track_dict(track)
+        if track_id.startswith("yt_") and not music.has_youtube_cookies():
+            return web.json_response({"error": "Use the built-in YouTube Player for this track."}, status=400)
         before_hits = music.cache_hits
         try:
             filepath = await music.ensure_downloaded(track, quality)

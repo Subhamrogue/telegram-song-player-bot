@@ -223,6 +223,12 @@
       position: relative; width: 100%; height: 100%; border-radius: 26px; object-fit: cover;
       border: 1px solid rgba(255, 255, 255, 0.14); box-shadow: 0 22px 45px rgba(0, 0, 0, 0.55); background: var(--surface-hi);
     }
+    .yt-player-wrap {
+      position: relative; width: 100%; height: 100%; border-radius: 26px; overflow: hidden;
+      border: 1px solid rgba(255, 255, 255, 0.16); background: #000;
+      box-shadow: 0 22px 45px rgba(0, 0, 0, 0.55);
+    }
+    .yt-player-wrap iframe { width: 100%; height: 100%; border: 0; display: block; }
     .np-title-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
     .np-title-row h1 { font-size: 22px; font-weight: 700; margin: 0 0 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .np-title-row p { margin: 0; font-size: 14px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -454,6 +460,9 @@
         <div class="art-stage">
           <div class="art-glow" aria-hidden="true"></div>
           <img id="player-art" class="art-img" alt="Album artwork" />
+          <div id="yt-player-wrap" class="yt-player-wrap" hidden>
+            <div id="yt-player-host"></div>
+          </div>
         </div>
 
         <div class="np-title-row">
@@ -737,17 +746,21 @@
         "<circle cx='200' cy='200' r='22' fill='#d2bbff'/></svg>"
       );
 
-      const APP_BUILD = "v5.1";
+      const APP_BUILD = "v5.2";
       const SILENT_WAV = "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
       const QUALITY_NAMES = { high: "Best Stream (M4A/MP3)", medium: "Standard (<=128 kbps)", low: "Data Saver (<=64 kbps)" };
       const audio = document.getElementById("audio");
       const shell = document.getElementById("app-shell");
       const headerStatus = document.getElementById("header-status");
       const toastEl = document.getElementById("toast");
+      const buildTagEl = document.getElementById("build-tag");
+      if (buildTagEl) buildTagEl.textContent = APP_BUILD;
 
       const state = {
         currentTrack: null,
         streamUrl: "",
+        loadedYtTrackId: "",
+        ytIsPlaying: false,
         botUsername: "",
         features: { recommendations: true, send_to_chat: true },
         prefs: { theme: "dark", autoplay: true, shuffle: false, repeat_mode: "off", quality: "high", volume: 90 },
@@ -773,6 +786,155 @@
         auroraOn: localStorage.getItem("mbr_aurora") !== "0",
         reducedMotion: localStorage.getItem("mbr_motion") === "1",
       };
+
+      let ytPlayer = null;
+      let ytReady = false;
+      let ytScriptLoading = false;
+      let pendingYtLoad = null;
+      let ytPollTimer = null;
+
+      function engineMode(track = state.currentTrack) {
+        return (track && track.playback_mode === "youtube_iframe") ? "youtube_iframe" : "audio";
+      }
+
+      function stopYtPoll() {
+        if (ytPollTimer) { clearInterval(ytPollTimer); ytPollTimer = null; }
+      }
+
+      function startYtPoll() {
+        stopYtPoll();
+        ytPollTimer = setInterval(() => {
+          if (engineMode(state.currentTrack) !== "youtube_iframe" || !ytPlayer || !ytReady) return;
+          try {
+            const cur = Number(ytPlayer.getCurrentTime ? ytPlayer.getCurrentTime() : 0) || 0;
+            const dur = Number(ytPlayer.getDuration ? ytPlayer.getDuration() : 0) || (state.currentTrack ? state.currentTrack.duration : 0) || 0;
+            if (!state.isSeeking) updateSlider(cur, dur);
+            if (Math.abs(cur - state.lastSavedPos) >= 10) {
+              state.lastSavedPos = cur;
+              api("/api/me/progress", { method: "POST", body: { position_sec: cur, is_playing: state.ytIsPlaying } }).catch(() => {});
+            }
+          } catch (_) {}
+        }, 500);
+      }
+
+      function syncPlayUi(playing) {
+        shell.classList.toggle("paused", !playing);
+        ["play-icon", "mini-play-icon", "desk-play-icon"].forEach(id => {
+          document.getElementById(id).textContent = playing ? "pause" : "play_arrow";
+        });
+        headerStatus.textContent = playing ? "Playing" : (state.currentTrack ? "Paused" : "Ready");
+      }
+
+      function mountYtPlayerInstance(req) {
+        if (!window.YT || typeof window.YT.Player !== "function") return;
+        ytPlayer = new window.YT.Player("yt-player-host", {
+          width: "100%",
+          height: "100%",
+          videoId: req.videoId,
+          playerVars: {
+            autoplay: req.autoStart ? 1 : 0,
+            controls: 1,
+            playsinline: 1,
+            rel: 0,
+            modestbranding: 1,
+            origin: window.location.origin,
+          },
+          events: {
+            onReady: () => {
+              ytReady = true;
+              try {
+                ytPlayer.setVolume(state.prefs.volume);
+                if (pendingYtLoad) {
+                  const job = pendingYtLoad;
+                  pendingYtLoad = null;
+                  if (job.autoStart) ytPlayer.loadVideoById({ videoId: job.videoId, startSeconds: job.startSeconds || 0 });
+                  else ytPlayer.cueVideoById({ videoId: job.videoId, startSeconds: job.startSeconds || 0 });
+                } else if (req.startSeconds > 0) {
+                  ytPlayer.seekTo(req.startSeconds, true);
+                }
+              } catch (_) {}
+            },
+            onStateChange: (e) => {
+              if (engineMode(state.currentTrack) !== "youtube_iframe") return;
+              const st = e.data;
+              if (st === 1) {
+                state.ytIsPlaying = true;
+                state.autoSkipCount = 0;
+                state.manualPick = false;
+                hidePlaybackError();
+                syncPlayUi(true);
+                startYtPoll();
+                logClientDiag("yt_playing", state.currentTrack ? state.currentTrack.track_id : "");
+              } else if (st === 2) {
+                state.ytIsPlaying = false;
+                syncPlayUi(false);
+                try {
+                  const pos = ytPlayer.getCurrentTime ? ytPlayer.getCurrentTime() : 0;
+                  if (state.currentTrack) api("/api/me/progress", { method: "POST", body: { position_sec: pos, is_playing: false } }).catch(() => {});
+                } catch (_) {}
+              } else if (st === 3) {
+                headerStatus.textContent = "Buffering...";
+              } else if (st === 0) {
+                state.ytIsPlaying = false;
+                stopYtPoll();
+                if (state.prefs.repeat_mode === "one") {
+                  try { ytPlayer.seekTo(0, true); ytPlayer.playVideo(); } catch (_) {}
+                } else if (state.prefs.autoplay || state.queue.length > 0 || state.prefs.repeat_mode === "all") {
+                  playNext();
+                }
+              }
+            },
+            onError: (e) => {
+              if (engineMode(state.currentTrack) !== "youtube_iframe") return;
+              state.ytIsPlaying = false;
+              stopYtPoll();
+              const code = e ? e.data : 0;
+              const msg = (code === 101 || code === 150)
+                ? "Uploader disabled embedded playback for this video."
+                : (code === 100 ? "Video unavailable on YouTube." : `YouTube player error (${code}).`);
+              logClientDiag("yt_error", String(code), true);
+              headerStatus.textContent = "Unavailable";
+              showPlaybackError(msg, state.currentTrack);
+            },
+          },
+        });
+      }
+
+      function loadYouTubeApi() {
+        if (window.YT && typeof window.YT.Player === "function") return;
+        if (ytScriptLoading) return;
+        ytScriptLoading = true;
+        const prevReady = window.onYouTubeIframeAPIReady;
+        window.onYouTubeIframeAPIReady = () => {
+          if (typeof prevReady === "function") prevReady();
+          if (pendingYtLoad && !ytPlayer) {
+            const firstJob = pendingYtLoad;
+            mountYtPlayerInstance(firstJob);
+          }
+        };
+        const s = document.createElement("script");
+        s.src = "https://www.youtube.com/iframe_api";
+        s.async = true;
+        document.head.appendChild(s);
+      }
+
+      function ensureYtTrackLoaded(videoId, startSeconds, autoStart) {
+        loadYouTubeApi();
+        const job = { videoId, startSeconds: startSeconds || 0, autoStart: Boolean(autoStart) };
+        if (ytPlayer && ytReady) {
+          try {
+            ytPlayer.setVolume(state.prefs.volume);
+            if (autoStart) ytPlayer.loadVideoById({ videoId: job.videoId, startSeconds: job.startSeconds });
+            else ytPlayer.cueVideoById({ videoId: job.videoId, startSeconds: job.startSeconds });
+            startYtPoll();
+            return;
+          } catch (_) {}
+        }
+        pendingYtLoad = job;
+        if (!ytPlayer && window.YT && typeof window.YT.Player === "function") {
+          mountYtPlayerInstance(job);
+        }
+      }
 
       function syncVisualFlags() {
         document.documentElement.classList.toggle("no-aurora", !state.auroraOn);
@@ -885,6 +1047,29 @@
         document.getElementById("tot-time").textContent = fmt(tot);
       }
 
+      function getActivePos() {
+        if (engineMode(state.currentTrack) === "youtube_iframe" && ytPlayer && ytReady && ytPlayer.getCurrentTime) {
+          return Number(ytPlayer.getCurrentTime()) || 0;
+        }
+        return Number(audio.currentTime) || 0;
+      }
+
+      function getActiveDur() {
+        if (engineMode(state.currentTrack) === "youtube_iframe" && ytPlayer && ytReady && ytPlayer.getDuration) {
+          return Number(ytPlayer.getDuration()) || (state.currentTrack ? state.currentTrack.duration : 0) || 0;
+        }
+        return Number(audio.duration) || (state.currentTrack ? state.currentTrack.duration : 0) || 0;
+      }
+
+      function seekActiveTo(sec) {
+        const clamped = Math.max(0, sec);
+        if (engineMode(state.currentTrack) === "youtube_iframe" && ytPlayer && ytReady && ytPlayer.seekTo) {
+          ytPlayer.seekTo(clamped, true);
+          return;
+        }
+        if (Number.isFinite(audio.duration)) audio.currentTime = clamped;
+      }
+
       function updateMediaSession(track) {
         if (!("mediaSession" in navigator) || !track) return;
         try {
@@ -894,13 +1079,19 @@
             album: track.album || "Music by Relax",
             artwork: track.thumbnail ? [{ src: track.thumbnail, sizes: "512x512", type: "image/jpeg" }] : [],
           });
-          navigator.mediaSession.setActionHandler("play", () => audio.play().catch(() => {}));
-          navigator.mediaSession.setActionHandler("pause", () => audio.pause());
+          navigator.mediaSession.setActionHandler("play", () => {
+            if (engineMode(state.currentTrack) === "youtube_iframe" && ytPlayer && ytReady) ytPlayer.playVideo();
+            else audio.play().catch(() => {});
+          });
+          navigator.mediaSession.setActionHandler("pause", () => {
+            if (engineMode(state.currentTrack) === "youtube_iframe" && ytPlayer && ytReady) ytPlayer.pauseVideo();
+            else audio.pause();
+          });
           navigator.mediaSession.setActionHandler("previoustrack", () => playPrevious());
           navigator.mediaSession.setActionHandler("nexttrack", () => playNext());
-          navigator.mediaSession.setActionHandler("seekbackward", () => { audio.currentTime = Math.max(0, audio.currentTime - 10); });
-          navigator.mediaSession.setActionHandler("seekforward", () => { audio.currentTime = Math.min(audio.duration || 0, audio.currentTime + 10); });
-          navigator.mediaSession.setActionHandler("seekto", (d) => { if (Number.isFinite(d.seekTime)) audio.currentTime = d.seekTime; });
+          navigator.mediaSession.setActionHandler("seekbackward", () => seekActiveTo(getActivePos() - 10));
+          navigator.mediaSession.setActionHandler("seekforward", () => seekActiveTo(getActivePos() + 10));
+          navigator.mediaSession.setActionHandler("seekto", (d) => { if (Number.isFinite(d.seekTime)) seekActiveTo(d.seekTime); });
         } catch (_) {}
       }
 
@@ -963,6 +1154,12 @@
         }
         state.pendingShareTrack = track;
         document.getElementById("send-track-label").textContent = `${track.title} — ${track.artist}`;
+        const botBtn = document.getElementById("send-to-bot-btn");
+        if (botBtn) {
+          botBtn.innerHTML = engineMode(track) === "youtube_iframe"
+            ? `<span class="material-symbols-outlined">link</span>Send Playable Link to Bot Chat`
+            : `<span class="material-symbols-outlined">audio_file</span>Send Audio File to Bot Chat`;
+        }
         document.getElementById("send-inline-picker-btn").hidden = !(tg && typeof tg.switchInlineQuery === "function");
         document.getElementById("send-sheet").hidden = false;
       }
@@ -1026,10 +1223,11 @@
         applyTheme(state.prefs.theme);
         syncVisualFlags();
         const qLabel = QUALITY_NAMES[state.prefs.quality] || "Best Stream";
+        const isYtMode = engineMode(state.currentTrack) === "youtube_iframe";
         const badgeExtra = (state.currentTrack && state.currentTrack.source_badge) ? ` • ${state.currentTrack.source_badge}` : "";
         document.getElementById("autoplay-toggle-btn").textContent = state.prefs.autoplay ? "ON" : "OFF";
         document.getElementById("quality-label").textContent = qLabel;
-        document.getElementById("np-quality-badge").textContent = `${qLabel}${badgeExtra}`;
+        document.getElementById("np-quality-badge").textContent = isYtMode ? "YouTube Player • Keep screen on" : `${qLabel}${badgeExtra}`;
         document.getElementById("desk-quality-note").textContent = `Active tier: ${qLabel}`;
         document.querySelectorAll(".qual-btn").forEach(b => b.classList.toggle("active", b.dataset.q === state.prefs.quality));
         document.getElementById("shuffle-btn").classList.toggle("active", state.prefs.shuffle);
@@ -1173,28 +1371,54 @@
         } else {
           document.getElementById("announcement-banner").hidden = true;
         }
-        if (data.stream_url) {
-          const changed = state.streamUrl !== data.stream_url;
-          state.streamUrl = data.stream_url;
-          if (changed && state.currentTrack) {
+        if (state.currentTrack && engineMode(state.currentTrack) === "youtube_iframe") {
+          try { if (!audio.paused) audio.pause(); } catch (_) {}
+          state.streamUrl = "";
+          document.getElementById("player-art").hidden = true;
+          document.getElementById("yt-player-wrap").hidden = false;
+          const ytId = state.currentTrack.youtube_id || (state.currentTrack.track_id.startsWith("yt_") ? state.currentTrack.track_id.slice(3) : "");
+          if (ytId && (state.loadedYtTrackId !== state.currentTrack.track_id || autoStart)) {
+            state.loadedYtTrackId = state.currentTrack.track_id;
             state.retryCount = 0;
             hidePlaybackError();
-            audio.src = state.streamUrl;
-            audio.load();
             updateSlider(resumePos, state.currentTrack.duration || 0);
             updateMediaSession(state.currentTrack);
-            logClientDiag("stream_assigned", `${state.currentTrack.track_id} (${state.currentTrack.source_badge || ""})`);
-            if (autoStart) {
-              headerStatus.textContent = "Buffering...";
-              const playPromise = audio.play();
-              if (playPromise && typeof playPromise.then === "function") {
-                playPromise.then(() => { state.audioUnlocked = true; }).catch((err) => {
-                  const errName = (err && err.name) || "PlayError";
-                  logClientDiag("play_rejected", `${errName}: ${(err && err.message) || ""}`, true);
-                  if (errName === "AbortError") return;
-                  headerStatus.textContent = "Tap Play";
-                  showPlaybackError("Tap Retry to start playback in this browser.", state.currentTrack);
-                });
+            logClientDiag("yt_assigned", `${state.currentTrack.track_id}`);
+            headerStatus.textContent = autoStart ? "Loading Player..." : "Ready";
+            ensureYtTrackLoaded(ytId, resumePos, autoStart);
+          }
+        } else {
+          state.loadedYtTrackId = "";
+          state.ytIsPlaying = false;
+          stopYtPoll();
+          if (ytPlayer && ytReady && typeof ytPlayer.pauseVideo === "function") {
+            try { ytPlayer.pauseVideo(); } catch (_) {}
+          }
+          document.getElementById("yt-player-wrap").hidden = true;
+          document.getElementById("player-art").hidden = false;
+          if (data.stream_url) {
+            const changed = state.streamUrl !== data.stream_url;
+            state.streamUrl = data.stream_url;
+            if (changed && state.currentTrack) {
+              state.retryCount = 0;
+              hidePlaybackError();
+              audio.src = state.streamUrl;
+              audio.load();
+              updateSlider(resumePos, state.currentTrack.duration || 0);
+              updateMediaSession(state.currentTrack);
+              logClientDiag("stream_assigned", `${state.currentTrack.track_id} (${state.currentTrack.source_badge || ""})`);
+              if (autoStart) {
+                headerStatus.textContent = "Buffering...";
+                const playPromise = audio.play();
+                if (playPromise && typeof playPromise.then === "function") {
+                  playPromise.then(() => { state.audioUnlocked = true; }).catch((err) => {
+                    const errName = (err && err.name) || "PlayError";
+                    logClientDiag("play_rejected", `${errName}: ${(err && err.message) || ""}`, true);
+                    if (errName === "AbortError") return;
+                    headerStatus.textContent = "Tap Play";
+                    showPlaybackError("Tap Retry to start playback in this browser.", state.currentTrack);
+                  });
+                }
               }
             }
           }
@@ -1270,12 +1494,18 @@
         if (optimisticTrack && (!state.currentTrack || state.currentTrack.track_id !== optimisticTrack.track_id)) {
           try {
             if (!audio.paused && audio.getAttribute("src") !== SILENT_WAV) audio.pause();
+            if (ytPlayer && ytReady && typeof ytPlayer.pauseVideo === "function") ytPlayer.pauseVideo();
           } catch (_) {}
           state.streamUrl = "";
+          state.loadedYtTrackId = "";
+          state.ytIsPlaying = false;
+          stopYtPoll();
           state.currentTrack = optimisticTrack;
           renderAll();
         }
-        unlockAudioOnGesture();
+        if (!optimisticTrack || engineMode(optimisticTrack) !== "youtube_iframe") {
+          unlockAudioOnGesture();
+        }
         headerStatus.textContent = "Resolving...";
         if (openPlayer) switchTab("player");
         try {
@@ -1381,11 +1611,21 @@
         if (q) runSearch(q);
       };
       document.getElementById("home-refresh-btn").onclick = loadHome;
-      document.getElementById("continue-play-btn").onclick = () => { switchTab("player"); if (state.streamUrl) audio.play().catch(() => {}); };
+      document.getElementById("continue-play-btn").onclick = () => {
+        switchTab("player");
+        if (engineMode(state.currentTrack) === "youtube_iframe" && ytPlayer && ytReady) ytPlayer.playVideo();
+        else if (state.streamUrl) audio.play().catch(() => {});
+      };
       document.getElementById("continue-row").onclick = () => switchTab("player");
 
       document.getElementById("player-retry-btn").onclick = () => {
         if (!state.currentTrack) return;
+        if (engineMode(state.currentTrack) === "youtube_iframe") {
+          hidePlaybackError();
+          state.loadedYtTrackId = "";
+          const ytId = state.currentTrack.youtube_id || (state.currentTrack.track_id.startsWith("yt_") ? state.currentTrack.track_id.slice(3) : "");
+          if (ytId) { ensureYtTrackLoaded(ytId, 0, true); return; }
+        }
         if (state.streamUrl && !audio.error) {
           hidePlaybackError();
           headerStatus.textContent = "Buffering...";
@@ -1399,9 +1639,19 @@
       };
       const togglePlay = () => {
         haptic();
-        unlockAudioOnGesture();
         if (!state.currentTrack) return;
         hidePlaybackError();
+        if (engineMode(state.currentTrack) === "youtube_iframe") {
+          if (ytPlayer && ytReady) {
+            if (state.ytIsPlaying) ytPlayer.pauseVideo();
+            else ytPlayer.playVideo();
+          } else {
+            const ytId = state.currentTrack.youtube_id || state.currentTrack.track_id.slice(3);
+            ensureYtTrackLoaded(ytId, 0, true);
+          }
+          return;
+        }
+        unlockAudioOnGesture();
         if (audio.paused) {
           audio.play().catch((err) => showPlaybackError((err && err.message) || "Tap Retry to start playback."));
         } else {
@@ -1416,22 +1666,28 @@
       document.getElementById("desk-next-btn").onclick = playNext;
       document.getElementById("prev-btn").onclick = playPrevious;
       document.getElementById("desk-prev-btn").onclick = playPrevious;
-      document.getElementById("seek-back-btn").onclick = () => { audio.currentTime = Math.max(0, audio.currentTime - 10); };
-      document.getElementById("seek-fwd-btn").onclick = () => { audio.currentTime = Math.min(audio.duration || 0, audio.currentTime + 10); };
+      document.getElementById("seek-back-btn").onclick = () => seekActiveTo(getActivePos() - 10);
+      document.getElementById("seek-fwd-btn").onclick = () => seekActiveTo(Math.min(getActiveDur(), getActivePos() + 10));
       document.getElementById("send-chat-btn").onclick = () => openSendSheet(state.currentTrack);
       document.getElementById("desk-send-btn").onclick = () => openSendSheet(state.currentTrack);
 
       const seekSl = document.getElementById("seek-slider");
-      seekSl.oninput = () => { state.isSeeking = true; updateSlider(Number(seekSl.value), audio.duration || 0); };
-      seekSl.onchange = () => { if (Number.isFinite(audio.duration)) audio.currentTime = Number(seekSl.value); state.isSeeking = false; };
+      seekSl.oninput = () => { state.isSeeking = true; updateSlider(Number(seekSl.value), getActiveDur()); };
+      seekSl.onchange = () => { seekActiveTo(Number(seekSl.value)); state.isSeeking = false; };
 
       const volSl = document.getElementById("vol-slider");
       volSl.oninput = () => {
-        const v = Number(volSl.value); audio.volume = v / 100; audio.muted = v === 0;
+        const v = Number(volSl.value);
+        audio.volume = v / 100; audio.muted = v === 0;
+        if (ytPlayer && ytReady && ytPlayer.setVolume) { try { ytPlayer.setVolume(v); if (v > 0 && ytPlayer.unMute) ytPlayer.unMute(); } catch (_) {} }
         document.getElementById("vol-icon").textContent = audio.muted ? "volume_off" : "volume_up";
       };
       volSl.onchange = () => api("/api/me/preferences", { method: "POST", body: { volume: Number(volSl.value) } }).catch(() => {});
-      document.getElementById("mute-btn").onclick = () => { audio.muted = !audio.muted; document.getElementById("vol-icon").textContent = audio.muted ? "volume_off" : "volume_up"; };
+      document.getElementById("mute-btn").onclick = () => {
+        audio.muted = !audio.muted;
+        if (ytPlayer && ytReady) { try { if (audio.muted) ytPlayer.mute(); else ytPlayer.unMute(); } catch (_) {} }
+        document.getElementById("vol-icon").textContent = audio.muted ? "volume_off" : "volume_up";
+      };
 
       document.getElementById("shuffle-btn").onclick = async () => { const d = await api("/api/me/preferences", { method: "POST", body: { shuffle: !state.prefs.shuffle } }); state.prefs = d.preferences; renderAll(); };
       document.getElementById("repeat-btn").onclick = async () => {
@@ -1474,24 +1730,23 @@
       document.getElementById("clear-history-btn").onclick = clearAllHistory;
       document.getElementById("settings-clear-btn").onclick = clearAllHistory;
 
-      audio.addEventListener("loadstart", () => { if (state.streamUrl && state.streamUrl !== SILENT_WAV) logClientDiag("audio_loadstart"); });
-      audio.addEventListener("loadedmetadata", () => { logClientDiag("audio_meta", `dur=${Math.round(audio.duration || 0)}s`); });
-      audio.addEventListener("waiting", () => { if (state.currentTrack) headerStatus.textContent = "Buffering..."; });
-      audio.addEventListener("stalled", () => { logClientDiag("audio_stalled", state.currentTrack ? state.currentTrack.track_id : "", true); });
+      audio.addEventListener("loadstart", () => { if (engineMode(state.currentTrack) === "audio" && state.streamUrl && state.streamUrl !== SILENT_WAV) logClientDiag("audio_loadstart"); });
+      audio.addEventListener("loadedmetadata", () => { if (engineMode(state.currentTrack) === "audio") logClientDiag("audio_meta", `dur=${Math.round(audio.duration || 0)}s`); });
+      audio.addEventListener("waiting", () => { if (engineMode(state.currentTrack) === "audio" && state.currentTrack) headerStatus.textContent = "Buffering..."; });
+      audio.addEventListener("stalled", () => { if (engineMode(state.currentTrack) === "audio") logClientDiag("audio_stalled", state.currentTrack ? state.currentTrack.track_id : "", true); });
       audio.addEventListener("play", () => {
+        if (engineMode(state.currentTrack) !== "audio") return;
         hidePlaybackError();
-        shell.classList.remove("paused");
-        ["play-icon", "mini-play-icon", "desk-play-icon"].forEach(id => { document.getElementById(id).textContent = "pause"; });
-        headerStatus.textContent = "Playing";
+        syncPlayUi(true);
       });
-      audio.addEventListener("playing", () => { state.autoSkipCount = 0; state.manualPick = false; hidePlaybackError(); logClientDiag("audio_playing", state.currentTrack ? state.currentTrack.track_id : ""); });
+      audio.addEventListener("playing", () => { if (engineMode(state.currentTrack) !== "audio") return; state.autoSkipCount = 0; state.manualPick = false; hidePlaybackError(); logClientDiag("audio_playing", state.currentTrack ? state.currentTrack.track_id : ""); });
       audio.addEventListener("pause", () => {
-        shell.classList.add("paused");
-        ["play-icon", "mini-play-icon", "desk-play-icon"].forEach(id => { document.getElementById(id).textContent = "play_arrow"; });
-        headerStatus.textContent = state.currentTrack ? "Paused" : "Ready";
+        if (engineMode(state.currentTrack) !== "audio") return;
+        syncPlayUi(false);
         if (state.currentTrack) api("/api/me/progress", { method: "POST", body: { position_sec: audio.currentTime, is_playing: false } }).catch(() => {});
       });
       audio.addEventListener("timeupdate", () => {
+        if (engineMode(state.currentTrack) !== "audio") return;
         if (!state.isSeeking) updateSlider(audio.currentTime, audio.duration || (state.currentTrack ? state.currentTrack.duration : 0));
         if (Math.abs(audio.currentTime - state.lastSavedPos) >= 10) {
           state.lastSavedPos = audio.currentTime;
@@ -1499,11 +1754,12 @@
         }
       });
       audio.addEventListener("ended", () => {
+        if (engineMode(state.currentTrack) !== "audio") return;
         if (state.prefs.repeat_mode === "one") { audio.currentTime = 0; audio.play().catch(() => {}); }
         else if (state.prefs.autoplay || state.queue.length > 0 || state.prefs.repeat_mode === "all") playNext();
       });
       audio.addEventListener("error", async () => {
-        if (!state.currentTrack || audio.getAttribute("src") === SILENT_WAV) return;
+        if (engineMode(state.currentTrack) !== "audio" || !state.currentTrack || audio.getAttribute("src") === SILENT_WAV) return;
         const mErr = audio.error ? `MediaError(${audio.error.code})` : "StreamError";
         logClientDiag("audio_error", `${mErr} retry=${state.retryCount}`, true);
         let errDetail = "Track stream unavailable on server.";

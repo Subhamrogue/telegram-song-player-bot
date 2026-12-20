@@ -147,6 +147,33 @@ async def _send_track_audio(user_id: int, track_id: str, bot: Bot, target_chat_i
         return
     status_msg = await bot.send_message(chat_id=chat_id, text=f"Preparing '{track.title}'...")
     try:
+        if track.track_id.startswith("yt_") and not MUSIC.has_youtube_cookies():
+            me = await bot.me()
+            bot_user = me.username or ""
+            share_url = f"https://t.me/{bot_user}?start=play_{track.track_id}" if bot_user else ""
+            vid = track.track_id.split("_", 1)[1] if "_" in track.track_id else ""
+            watch_url = f"https://youtu.be/{vid}" if vid else track.webpage_url
+            kb = (
+                InlineKeyboardMarkup(
+                    inline_keyboard=[[InlineKeyboardButton(text="Open in Music by Relax", url=share_url)]]
+                )
+                if share_url
+                else None
+            )
+            await bot.send_message(
+                chat_id=chat_id,
+                text=(
+                    f"🎵 {track.title}\n"
+                    f"👤 {track.artist} ({_format_duration(track.duration)})\n"
+                    f"▶️ Play inside Music by Relax or via YouTube: {watch_url}"
+                ),
+                reply_markup=kb,
+            )
+            try:
+                await status_msg.delete()
+            except Exception:
+                pass
+            return
         prefs = await DB.get_preferences(user_id)
         filepath = await MUSIC.ensure_downloaded(track, prefs.quality)
         await bot.send_audio(
