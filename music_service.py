@@ -8,8 +8,10 @@ import hashlib
 import html
 import json
 import logging
+import math
 import os
 import re
+import subprocess
 import tempfile
 import time
 import urllib.parse
@@ -27,7 +29,7 @@ from storage import TrackRecord
 
 logger = logging.getLogger(__name__)
 
-CACHE_VERSION = "v6"
+CACHE_VERSION = "v7"
 AUDIUS_HOSTS = (
     "https://api.audius.co",
     "https://discoveryprovider.audius.co",
@@ -166,7 +168,7 @@ def _validate_audio_bytes_header(hdr: bytes) -> bool:
 
 
 def _validate_audio_file(path: Path, expected_duration: int) -> None:
-    """Ensure cached audio file is genuine playable audio and not an error JSON or tiny fragment stub."""
+    """Verify the downloaded container and reject audio that ends too early."""
     if not path.exists() or not path.is_file():
         raise ValueError("Audio file missing after download.")
     size = path.stat().st_size
@@ -179,6 +181,32 @@ def _validate_audio_file(path: Path, expected_duration: int) -> None:
     if not _validate_audio_bytes_header(hdr):
         path.unlink(missing_ok=True)
         raise ValueError("Downloaded stream is not a valid audio container.")
+
+    try:
+        probe = subprocess.run(
+            [
+                "ffprobe", "-v", "error", "-select_streams", "a:0",
+                "-show_entries", "stream=duration:format=duration", "-of", "json", str(path),
+            ],
+            capture_output=True,
+            check=True,
+            text=True,
+            timeout=6,
+        )
+        media = json.loads(probe.stdout)
+        stream = media["streams"][0]
+        duration = stream.get("duration")
+        if not duration or duration == "N/A":
+            duration = media.get("format", {}).get("duration")
+        actual_duration = float(duration)
+    except (OSError, subprocess.SubprocessError, KeyError, IndexError, TypeError, ValueError) as exc:
+        path.unlink(missing_ok=True)
+        raise ValueError("Could not verify the downloaded audio duration.") from exc
+
+    minimum_duration = expected_duration * 0.8 if expected_duration > 0 else 45.0
+    if not math.isfinite(actual_duration) or actual_duration < minimum_duration:
+        path.unlink(missing_ok=True)
+        raise ValueError(f"Audio stream is too short ({actual_duration:.0f}s).")
 
 
 def _is_url(value: str) -> bool:
@@ -1091,7 +1119,7 @@ class MusicService:
         _score_full_list(ia_raw)
         _score_full_list(jm_raw)
 
-        # Secondary clean-title search across Audius + SoundCloud + Hearthis when primary noisy query yields < 2 verified tracks
+        # Retry providers with the canonical title when the original query has few matches.
         if len(verified_full) < 2 and matching_canon:
             top_c = matching_canon[0][0]
             clean_title = " ".join(_clean_tokens(top_c.title)[:4]).strip()
@@ -1106,7 +1134,8 @@ class MusicService:
                     f2_au = pool2.submit(_fetch_audius, primary_alt, 6)
                     f2_sc = pool2.submit(_fetch_sc, primary_alt, 8)
                     f2_ht = pool2.submit(_fetch_hearthis, primary_alt, 5)
-                    alt_buckets = [f2_au.result(), f2_sc.result(), f2_ht.result()]
+                    f2_jm = pool2.submit(_fetch_jamendo, primary_alt, 6)
+                    alt_buckets = [f2_au.result(), f2_sc.result(), f2_ht.result(), f2_jm.result()]
                 for b in alt_buckets:
                     _score_full_list(b)
                 if len(verified_full) < 1 and len(alt_queries) > 1 and self.enable_soundcloud:
@@ -1131,8 +1160,6 @@ class MusicService:
                 verified_full.append((score, yt))
 
         verified_full.sort(key=lambda pair: pair[0], reverse=True)
-        ranked_tracks = [t for _, t in verified_full]
-
         # Probe top SoundCloud candidates in parallel to strip Go+ 30s-snippet traps & dead 404 URLs BEFORE showing them.
         sc_top = [t for _, t in verified_full[:10] if t.track_id.startswith("sc_")][:5]
         sc_ok_map: dict[str, bool] = {}
@@ -1518,8 +1545,8 @@ class MusicService:
             self.provider_stats["audius"]["errors"] += 1
             raise ValueError(f"Full song unavailable from Audius ({last_err}).")
         tmp.write_bytes(data)
+        _validate_audio_file(tmp, track.duration)
         tmp.replace(dest)
-        _validate_audio_file(dest, track.duration)
         self.record_diag(
             {
                 "stage": "download_ok",
@@ -1562,8 +1589,8 @@ class MusicService:
                 self.provider_stats[provider]["errors"] += 1
             raise ValueError(f"{provider} audio stream was empty.")
         tmp.write_bytes(data)
+        _validate_audio_file(tmp, track.duration)
         tmp.replace(dest)
-        _validate_audio_file(dest, track.duration)
         self.record_diag(
             {
                 "stage": "download_ok",
@@ -1627,8 +1654,6 @@ class MusicService:
                         m4a_tmp = path.with_name(f"{path.stem}_fixed.m4a")
                         m4a_final = path.with_suffix(".m4a")
                         try:
-                            import subprocess
-
                             cmd_copy = ["ffmpeg", "-y", "-i", str(path), "-c:a", "copy", "-movflags", "+faststart", str(m4a_tmp)]
                             cmd_aac = ["ffmpeg", "-y", "-i", str(path), "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", str(m4a_tmp)]
                             proc = subprocess.run(cmd_copy if is_mp4_hdr else cmd_aac, capture_output=True, timeout=18)
